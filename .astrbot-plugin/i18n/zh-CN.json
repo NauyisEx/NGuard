@@ -1,0 +1,12 @@
+{
+  "views": {
+    "console": {
+      "title": "N-Guard 控制台"
+    }
+  },
+  "pages": {
+    "console": {
+      "title": "N-Guard 控制台"
+    }
+  }
+}

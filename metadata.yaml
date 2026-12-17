@@ -1,0 +1,17 @@
+name: astrbot_plugin_n_guard
+display_name: N-Guard
+desc: >-
+  N-Guard 群聊安全守卫（QQ 开放平台）：以 LLM 语义判定为主，本地词表与图片哈希先行过滤。
+  每份词表是独立实体（自带生效范围、后果「撤回消息 / 群内警告 / 禁言 / 邮件通知管理员」与是否强制），
+  命中处置型词表时可跳过模型调用（勾「告知大模型」则照旧送审），强制表可抢先处置（先撤再审）。
+  所有入站消息零信任校验；命中后按配置执行 撤回消息 / 群内警告 / 禁言 / 邮件通知管理员。
+  全部参数可在面板修改，专业参数收进各主题的「高级」按钮。
+version: v0.78.1
+author: Nauyis
+repo: "https://github.com/NauyisEx/NGuard"
+support_platforms:
+  - qq_official
+astrbot_version: ">=4.24.2"
+help: >-
+  群内发送「群守卫我是谁」取得自己的成员标识与管理员状态（用于自举）。
+  发送「群守卫帮助」可列出全部命令与权限。

@@ -1,0 +1,12 @@
+{
+  "views": {
+    "console": {
+      "title": "N-Guard Console"
+    }
+  },
+  "pages": {
+    "console": {
+      "title": "N-Guard Console"
+    }
+  }
+}

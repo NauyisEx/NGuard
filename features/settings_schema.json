@@ -1,0 +1,1268 @@
+{
+  "enabled": {
+    "type": "bool",
+    "default": true,
+    "description": "总开关。关闭后本插件不处理任何消息。",
+    "group": "基础开关"
+  },
+  "dry_run": {
+    "type": "bool",
+    "default": false,
+    "description": "演练模式：照常判定与记录，但不撤回、不禁言；默认不发通知（可用高级「演练也发通知」单独打开，模型告警不受影响）。建议首次上线先开一段时间观察。",
+    "group": "基础开关"
+  },
+  "enabled_platform_ids": {
+    "type": "list",
+    "items": {
+      "type": "string"
+    },
+    "default": [],
+    "description": "生效的机器人：只有列在这里的机器人实例，插件才会处理它的消息（含群守卫命令）。留空 = 不启用任何机器人实例；⚠️ 本机只有一个 QQ 开放平台机器人时，启动后会自动启用它并写入白名单（想彻底停用请关总开关）。",
+    "hint": "AstrBot 可以同时挂多个 QQ 开放平台机器人（新接入的默认不管；本机只有一个实例时会自动启用它）。到面板「群与绑定」→「生效的机器人」里勾选要启用的实例即可，不用手填。⚠️ QQ 开放平台的不同机器人看到的群 / 用户标识都不一样：同一个群在 A 机器人下和 B 机器人下是两个不同的群，免审名单与管理员名单也不跨机器人。",
+    "group": "基础开关"
+  },
+  "exempt_users": {
+    "type": "list",
+    "items": {
+      "type": "string"
+    },
+    "default": [],
+    "description": "免审成员：这些人的消息在本群一律不审核。按群配置，请到「群与绑定」→ 某个群 →「配置」里改。",
+    "hint": "你通常不需要手填 ID —— 在群里由管理员发「群守卫免审 @某人」即可（由机器人自动取得成员标识）。⚠️ 全局值不参与判定（每群一份配置），请到「群与绑定」→ 某个群 →「配置」里维护本群免审名单。成员标识按机器人隔离：官方说明不同 bot 拿到的 user_openid / member_openid 不相同，因此换了机器人要重新加人。",
+    "listMode": "id",
+    "group": "基础开关"
+  },
+  "exempt_group_admin": {
+    "type": "bool",
+    "default": false,
+    "description": "是否豁免群主与管理员。默认关闭——群管同样受审核。",
+    "group": "基础开关"
+  },
+  "admin_ids": {
+    "type": "list",
+    "items": {
+      "type": "string"
+    },
+    "default": [],
+    "description": "全局管理员名单：这里的人在所有群都被当作管理员（跨群生效）。群角色由平台在事件体里给出（群主 / 管理员通常可直接用命令）；若平台没下发你的群内角色，第一次要先自举：在群里发「群守卫我是谁」拿到自己的成员标识，再填到这里。",
+    "hint": "⚠️ 只想在某个群授权，别填这里 —— 用群内命令「群守卫设为管理员 @某人」，那份名单只在本群生效（v0.67.0 起）。为什么分开：QQ 给的用户标识在不同群里是同一个，一份名单到处生效会让 A 群设的管理员在 B 群也拿到权限。这个列表是给「我就是要在所有群都能用」的部署留的明确开关。成员标识按机器人隔离：官方说明不同 bot 拿到的 openid 不相同，换了机器人要重新加人。",
+    "listMode": "id",
+    "group": "基础开关"
+  },
+  "super_admin_ids": {
+    "type": "list",
+    "items": {
+      "type": "string"
+    },
+    "default": [],
+    "description": "超级管理员名单：只有这些人能用「高于普通管理员」的功能（当前是群内「设为管理员 / 取消管理员」）。⚠️ 只能在面板里设置 —— 群内没有任何命令可以把人提成超级管理员。",
+    "hint": "为什么要单独一档：普通管理员也能改管理员名单的话，一个管理员就能无限拉管理员进来内斗，也能凭手速把别人的管理员撤掉。把「改变权限格局」的动作收进这里，管理员之间就不会互相提权 / 互撤。口径与「管理员名单」一致：一行一个成员标识（openid），按机器人隔离，换机器人要重填。成员标识可用群内「群守卫我是谁」取得。",
+    "listMode": "id",
+    "group": "生效范围"
+  },
+  "recall_unauthorized_command": {
+    "type": "bool",
+    "default": false,
+    "description": "普通成员发了没权限的群命令时，直接撤回那条消息（不回复、不解释）。默认关闭。",
+    "hint": "开启后：普通成员发「群守卫免审 @某人」这类他没有权限的命令时，机器人会直接撤回那条消息，不给任何回复（避免被试探、也避免教他怎么绕过）。⚠️ 撤回需要机器人在该群有撤回权限，失败会如实记在诊断里（不会假装成功）。⚠️ 撤回只影响那条命令消息本身；命令参数不成立（夹带正常文字）的消息不会被当成命令，仍然照常送审。",
+    "group": "生效范围"
+  },
+  "enable_context_review": {
+    "type": "bool",
+    "default": false,
+    "description": "上下文审核：送审时附带同一个发送者（发这条消息的人）最近 N 条发言，不是群里所有人的发言。用于识别「把违规话拆成多条发」这类绕过手法。",
+    "hint": "开启后会增加每次判定的提示词长度（也就增加 token 消耗）。建议先只开「送审」，观察效果后再决定是否开「连带撤回」。",
+    "group": "上下文审核"
+  },
+  "context_message_count": {
+    "type": "int",
+    "default": 5,
+    "min": 1,
+    "recommend_max": 50,
+    "description": "附带同一个发送者最近 N 条发言（按发送者隔离，不会带入群里其他人的话）。",
+    "group": "上下文审核"
+  },
+  "context_window_seconds": {
+    "type": "int",
+    "default": 300,
+    "min": 10,
+    "recommend_max": 86400,
+    "description": "同一个发送者近期发言的时间窗（秒）。窗口外的不算上下文。",
+    "group": "上下文审核"
+  },
+  "recall_context": {
+    "type": "bool",
+    "default": false,
+    "description": "连带撤回：判定违规时，按「连带撤回范围」决定撤哪些历史 —— 默认「窗口内全撤」会把上下文窗口里同一发送者的近期发言一并撤回；选「只撤模型指认」才只撤被判定参与违规的那几条。",
+    "hint": "针对「骂人是一整段，只撤最后一条、前面几条还挂着」的场景。选「只撤模型指认」时，模型会指出哪几条历史参与了违规，只撤这几条；自定义正则 / 词表等本地规则命中时用同一条规则复扫历史，只撤命中的。需要机器人是群管理员；超窗的历史消息会自动跳过并单独计数。",
+    "group": "上下文审核"
+  },
+  "recall_context_scope": {
+    "type": "string",
+    "default": "window",
+    "options": [
+      "window",
+      "designated"
+    ],
+    "group": "上下文审核",
+    "description": "连带撤回范围。window = 窗口内全撤（同一发送者在上下文窗口里的发言一并撤）；designated = 只撤模型指认参与违规的那几条。默认 window：连带撤回原先完全依赖模型填 context_violations，而小模型经常整条漏填——模型自己都说「结合上下文」，却不肯填编号，结果违规内容还挂在群里。范围仍受「上下文审核条数」与「连带撤回条数上限」两道既有上限约束。",
+    "hint": "连带撤回范围"
+  },
+  "review_card": {
+    "type": "bool",
+    "default": true,
+    "description": "卡片文本审查：把结构化卡片（分享、小程序、位置等）的摘要与字段并入待审文本。",
+    "hint": "即使关闭，平台写在 content 里的卡片摘要仍会被文本通道审到——所以关闭它不会让卡片变成审核盲区。",
+    "group": "判定通道"
+  },
+  "llm_enable": {
+    "type": "bool",
+    "default": true,
+    "description": "语义判定开关。这是主力通道；关闭后不再调用大模型，只剩词表、自定义正则、图片黑名单三条本地通道。",
+    "group": "判定模型"
+  },
+  "judge_provider_id": {
+    "type": "string",
+    "default": "",
+    "description": "语义判定使用的模型。留空时：若已配置的群都没有指定判定模型或判定提示词，插件会在启动日志中显式告警（不静默）。",
+    "_special": "select_provider",
+    "group": "判定模型"
+  },
+  "vision_provider_id": {
+    "type": "string",
+    "default": "",
+    "description": "专用审图模型：只在消息带图片时启用。可把主判定模型换成更便宜、更省钱的（纯文字够用），把图片交给更强的视觉模型判断。留空 = 跟随上面的「判定模型」（默认行为）。",
+    "hint": "不带图片的消息绝不会走这个模型 —— 不会多花一次调用。它同样是「按群配置」的项，在「群与绑定」→ 某个群 →「配置」里设置。",
+    "_special": "select_provider",
+    "group": "判定模型"
+  },
+  "judge_fallback_providers": {
+    "type": "string",
+    "default": "",
+    "description": "判定模型的降级顺序（备用模型，逗号分隔，顺序即优先级）。首选没成功（超时 / 报错 / 返回空）时才用下一个，所以平时一直用最便宜的那个。留空 = 不降级，只用「判定模型」。",
+    "hint": "填 AstrBot 里模型列表上的名字，例如：便宜模型,中等模型,贵模型。某个模型连续失败到设定的次数会被暂时停用（见「设置 → 语义判定（大模型）→ 高级 → 语义判定」），期间自动跳过它。带图的消息若走的是「专用审图模型」，不会降级到这些文本模型 —— 那会变成「只看文字却当成看过了图」。它同样是「按群配置」的项，推荐在「群与绑定」→ 某个群 →「配置」里用有序列表编辑。⚠️ 配得越长、全部失败时耗时越久：最坏耗时 ≈ 断网重试预算 + 候选总数 × 单次超时（候选总数含首选；N 个时默认 60 + N×12 秒：3 个 96 秒、6 个 132 秒）。这只是时间开销，不构成「配多了会撤不回来」的约束 —— 撤回请求发出去就行，撤不撤得了是开放平台的事（实测 150 秒、甚至更久的消息也撤成功过）。真断网时闸门会在两个候选失败后提前开闸，后面的候选不再各等一轮。",
+    "group": "判定模型"
+  },
+  "judge_system_prompt": {
+    "type": "text",
+    "default": "",
+    "description": "语义判定的系统提示词（你的审核要求）。留空即使用插件内置的中文审核规则（违规情形 / 不违规情形 / 判断尺度）。你写的内容会被放在最前面；插件随后会自动追加「输入字段说明」「输出格式」与安全约束，那三段不会被你的内容覆盖（它们分别与采集口径和输出解析绑定）。",
+    "hint": "这里只写「什么算违规」，不用再写 JSON 要求 —— 输出格式由插件统一附加并校验。它同样是「按群配置」的项，在「群与绑定」→ 某个群 →「配置」里设置。",
+    "group": "判定模型"
+  },
+  "min_severity": {
+    "type": "int",
+    "default": 5,
+    "min": 0,
+    "max": 10,
+    "bound_kind": "semantic",
+    "bound_note": "严重度是 0–10 的刻度，插件内部按这个刻度比较",
+    "description": "触发处置的最低严重度。低于该值的违规只记录、不处置（例外：勾了「强制执行」的词表命中会跳过本阈值）。",
+    "group": "判定模型"
+  },
+  "enforcement_mode": {
+    "type": "string",
+    "options": [
+      "full",
+      "notify_only"
+    ],
+    "default": "full",
+    "description": "处置模式。「全权处置」按下面的「处置动作」列表执行；「只通知」只发通知，不做撤回 / 禁言 / 群内发言。",
+    "hint": "「只上报」适用于不授予机器人管理员权限的场景：机器人只负责识别并通知管理员，由管理员人工处置。这样即使代码有缺陷，影响也被限制在「多发一封邮件」，而不是误撤回、误禁言。",
+    "group": "处置"
+  },
+  "actions": {
+    "type": "list",
+    "items": {
+      "type": "string"
+    },
+    "options": [
+      "recall",
+      "warn",
+      "mute",
+      "notify"
+    ],
+    "default": [
+      "recall",
+      "warn",
+      "notify"
+    ],
+    "description": "违规时执行的处置动作。执行顺序由插件固定为 撤回 → 警告 → 禁言 → 通知，不随此处顺序变化。",
+    "hint": "处置动作",
+    "group": "处置"
+  },
+  "reminder_text": {
+    "type": "text",
+    "default": "已处理 {nick} 的违规发言（{category}，严重度 {severity}）。本群禁止此类内容，请自觉遵守群规。",
+    "description": "群内警告文案。支持占位符，未知占位符会原样保留（打错字不会导致异常）。🔒 群内文案不会出现具体命中词与被审原文：{reason} 是已脱敏的类目级原因（例如「命中词表「危险词」」——只给表名，不给命中的那个词）。具体命中词与判定理由只进日志与管理员邮件。插件的内部诊断不会进这里（它们只写日志）。",
+    "hint": "可用占位符：{nick} 昵称 / {qq} 成员标识 / {reason} 判定原因（已脱敏：只给类目，不含具体词与原文）/ {category} 违规类别 / {severity} 严重度 / {group} 群标识。",
+    "group": "处置"
+  },
+  "punish_enable": {
+    "type": "bool",
+    "default": true,
+    "description": "递增禁言开关。累计违规达到阈值后按档位递增禁言时长。",
+    "group": "处置"
+  },
+  "punish_threshold": {
+    "type": "int",
+    "default": 3,
+    "min": 1,
+    "recommend_max": 1000,
+    "description": "累计违规多少次后开始禁言（含本次）。",
+    "group": "处置"
+  },
+  "image_blacklist_enable": {
+    "type": "bool",
+    "default": true,
+    "description": "图片哈希黑名单：对图片算指纹并比对黑名单，命中即判违规并处置。",
+    "hint": "不需要视觉模型即可使用。管理员拉黑过一张表情包后，它每次出现都会被自动处理。",
+    "group": "图片与表情包"
+  },
+  "image_phash_enable": {
+    "type": "bool",
+    "default": true,
+    "description": "图片感知哈希（pHash）总开关：同一张图被平台重新编码、或换账号上传时，字节会变，只有 sha256 会对不上；开启后才会去算「相似指纹」。",
+    "hint": "这是应急总开关（也省 CPU）：关掉后全插件都不算指纹，所有表一律只比精确哈希。单张表要不要参与相似比对、允许多大误差，在「内容黑名单 → 图片 → 某张表」里配 —— 那边才是日常该动的地方，两处都关才算彻底关。检测到的「低信息量图」（纯色块、大片纯色+矩形）会自动退回精确比对并写日志，不会给出不可靠的相似结论。",
+    "group": "图片与表情包"
+  },
+  "image_hash_max": {
+    "type": "int",
+    "default": 4,
+    "min": 1,
+    "recommend_max": 20,
+    "description": "用于哈希比对的图片张数上限。实际下载/算指纹张数还会取本项与「送审图片张数上限」的较大者，单独调小本项不保证只算这么多张。",
+    "group": "图片与表情包"
+  },
+  "members_enabled": {
+    "type": "bool",
+    "default": true,
+    "description": "群成员名录：从消息里积累「见过的成员」（发过言的人），供面板「群成员」页按群勾选、批量设置免审。",
+    "hint": "⚠️ 先说明平台事实：QQ 开放平台不提供群成员列表接口（内邀接入中，仅白名单机器人可用），所以拿不到「全部成员」。这里积累的是发过言的人 —— 从没说过话的不会出现。它的用途是让你不必挨个 @ 人：需要免审的人通常在群里说过话；若某人从未发言，让他随便发一条，他就会出现。名录属敏感数据（谁在群里、何时说话），可用「数据清理」页清除。",
+    "group": "生效范围与豁免"
+  },
+  "raw_archive_enable": {
+    "type": "bool",
+    "default": true,
+    "description": "原始消息留痕：把【平台原始结构】与【未截断的送审全文】落盘（数据库 raw_messages 表），用于事后复核「平台到底发了什么」。",
+    "hint": "⚠️ 这是高敏感数据（群聊原文）。开启后每条进入审核的消息都会存原文，日志与启动自检都会明说。单条体积与总条数都有上限（见「设置 → 存储与运维 → 高级」）。关掉后一行不写、行为与改造前完全一致。它只服务于留痕与告警邮件，不参与判定。",
+    "group": "存储与运维"
+  },
+  "vision_image_max": {
+    "type": "int",
+    "description": "【按群配置】单条消息送给视觉模型的图片张数上限。超出的部分会如实告知模型未随附。",
+    "min": 0,
+    "recommend_max": 50,
+    "default": 3
+  },
+  "vision_total_max_mb": {
+    "type": "int",
+    "description": "【按群配置】单条消息送审图片的总体积预算（MB）。超预算先强制重编码，仍超则从尾部丢弃并如实披露。0=不限。",
+    "min": 0,
+    "recommend_max": 500,
+    "default": 8
+  },
+  "vision_normalize_enable": {
+    "type": "bool",
+    "description": "【按群配置】送审前是否归一化：动图取首帧、透明合成白底、等比缩长边、统一转格式。",
+    "default": true
+  },
+  "vision_supported_formats": {
+    "type": "list",
+    "description": "【按群配置】可直接送审、免转换的格式（在这些格式里就透传，省一次有损压缩）。",
+    "default": [
+      "jpeg",
+      "jpg",
+      "png",
+      "webp",
+      "gif"
+    ]
+  },
+  "vision_convert_format": {
+    "type": "string",
+    "description": "【按群配置】归一化的目标格式：JPEG 或 PNG。",
+    "default": "jpeg"
+  },
+  "vision_convert_max_side": {
+    "type": "int",
+    "description": "【按群配置】等比缩放的长边上限（像素）。0=不缩放。手机原图常见 4000px，缩到 1280 可显著降本。",
+    "min": 0,
+    "recommend_max": 8000,
+    "default": 1280
+  },
+  "vision_convert_quality": {
+    "type": "int",
+    "description": "【按群配置】转 JPEG 的质量（1–100）。0=用库默认。",
+    "min": 0,
+    "max": 100,
+    "bound_kind": "semantic",
+    "bound_note": "JPEG 质量是百分比，>100 无意义",
+    "default": 85
+  },
+  "dedup_enable": {
+    "type": "bool",
+    "default": true,
+    "description": "复读去重。大群里复读占比很高，这是最直接的省钱开关。完整语义分三步：① 同一条内容第一次出现，照常送审，然后记下它的指纹；② 之后再遇到相同指纹，直接跳过、不再送审（省钱）；③ 累计跳过到「豁免次数上限」后，强制重新送审一次并把计数清零——否则把违规内容重复发够次数就能永久绕过审核。",
+    "group": "复读去重"
+  },
+  "dedup_cache_size": {
+    "type": "int",
+    "default": 500,
+    "min": 1,
+    "recommend_max": 100000,
+    "description": "每群缓存条数上限（超出按最久未用淘汰）。",
+    "group": "复读去重"
+  },
+  "dedup_ttl_minutes": {
+    "type": "int",
+    "default": 60,
+    "min": 0,
+    "recommend_max": 100000,
+    "description": "缓存有效期（分钟）。0 = 不过期。",
+    "group": "复读去重"
+  },
+  "dedup_max_hits": {
+    "type": "int",
+    "default": 20,
+    "min": 0,
+    "recommend_max": 100000,
+    "description": "同一内容最多被跳过（豁免送审）多少次，这就是上面说的第 3 步的阈值；达上限后强制重新送审并重置计数。",
+    "hint": "不建议填 0（不限）——没有上限的话，把违规内容重复发够次数就能永久绕过审核。",
+    "group": "复读去重"
+  },
+  "dedup_image_ttl_minutes": {
+    "type": "int",
+    "default": 43200,
+    "min": 0,
+    "recommend_max": 1000000,
+    "description": "图片缓存有效期（分钟）。默认 43200 = 30 天。表情包这类静态资产会在数周到数月里反复出现，用文本那套 60 分钟明显偏短。",
+    "hint": "· 0 = 不过期（仍受每群容量上限约束）。缓存已写穿落盘，重启会读回；但一旦某张擦边图被偶发误判为通过，长 TTL 会让它长期不再送审。\n· 建议 7–30 天：既能省掉绝大多数重复的视觉模型调用，又让误判有自愈机会。",
+    "group": "复读去重"
+  },
+  "dedup_image_cache_size": {
+    "type": "int",
+    "default": 2000,
+    "min": 1,
+    "recommend_max": 100000,
+    "description": "每群图片缓存条数上限（LRU）。与文本分开计，互不挤占。",
+    "hint": "内存参考：每条约 290 字节。2000 条/群 ≈ 0.6 MB；填到上限 100000 且群多时会线性增长，别乱填。",
+    "group": "复读去重"
+  },
+  "dedup_image_max_hits": {
+    "type": "int",
+    "default": 20,
+    "min": 0,
+    "recommend_max": 100000,
+    "description": "同一张图最多被跳过（豁免送审）多少次；达上限后强制重新送审并重置计数。",
+    "hint": "不建议填 0 —— 这道阀的作用是防止\"把同一张图重复发够次数就永久豁免\"。长 TTL 下更要保留它。",
+    "group": "复读去重"
+  },
+  "notify_email_enable": {
+    "type": "bool",
+    "default": false,
+    "description": "邮件通知开关。关闭时「邮件通知管理员」这个动作会被跳过（而不是报错）。",
+    "group": "邮件通知"
+  },
+  "notify_email_to": {
+    "type": "string",
+    "default": "",
+    "description": "模型告警的全局回落收件人（兼容旧配置）。多个用逗号分隔。各群的违规通知收件人在「群与绑定」→ 某个群 →「配置」里设置；此处留空不影响各群收件人。",
+    "group": "邮件通知"
+  },
+  "notify_truncated": {
+    "type": "bool",
+    "default": true,
+    "description": "消息没能完整送审时给本群管理员发提醒邮件。原因包括：发送者正文被截断、送审文本超总长上限、引用因预算不足被放弃、引用段数/层数超限、引用的单段内容过长被截。",
+    "hint": "被截断的消息，模型只看到一部分；它给出的「没违规」与真没问题在判定层面无法区分。补偿控制是这封提醒 + 面板「未完整送审」计数 —— 若本群没配收件人、管理员也不看面板，就没有补偿。",
+    "group": "邮件通知"
+  },
+  "notify_truncated_quote": {
+    "type": "bool",
+    "default": false,
+    "description": "控制引用相关的未完整送审告警（引用被放弃 / 段数层数超限 / 引用单段过长）。默认关闭：这类多半是引用了一条长帖或长聊天记录，属噪音。",
+    "hint": "⚠️ 发送者自己正文的两类（正文被截断、送审文本超总长）永远不受本开关影响，始终会通知 —— 那说的是「本条正文没审全」，必须让人知道。关掉本开关只停发信，检测与面板计数不受影响。",
+    "group": "邮件通知"
+  },
+  "notify_mail_from": {
+    "type": "string",
+    "default": "",
+    "description": "发件人地址。留空 = 复用 SMTP 用户名。",
+    "group": "邮件通知"
+  },
+  "notify_smtp_host": {
+    "type": "string",
+    "default": "",
+    "description": "SMTP 服务器地址。",
+    "group": "邮件通知"
+  },
+  "notify_smtp_port": {
+    "type": "int",
+    "default": 465,
+    "min": 1,
+    "max": 65535,
+    "bound_kind": "semantic",
+    "bound_note": "TCP 端口只有 1–65535",
+    "description": "SMTP 端口。465 为 SSL，587 为 STARTTLS。",
+    "group": "邮件通知"
+  },
+  "notify_smtp_user": {
+    "type": "string",
+    "default": "",
+    "description": "SMTP 用户名（通常是邮箱地址）。",
+    "group": "邮件通知"
+  },
+  "notify_smtp_password": {
+    "type": "string",
+    "default": "",
+    "description": "SMTP 密码或授权码。",
+    "secret": true,
+    "group": "邮件通知"
+  },
+  "notify_smtp_tls": {
+    "type": "bool",
+    "default": true,
+    "description": "是否使用 TLS 加密连接。465 端口固定用 SSL（本开关不影响它）；587 等其它端口在本开关打开时使用 STARTTLS。",
+    "group": "邮件通知"
+  },
+  "advanced": {
+    "type": "object",
+    "group": "高级设置",
+    "obvious_hint": true,
+    "description": "专业参数。默认值已按推荐配置调好，一般无需修改——大部分可以在这里改；按群配置的项（如「连带撤回条数上限」）要在「群与绑定」的群配置里改，少数保护阈值固定在代码里。",
+    "items": {
+      "join_request_enable": {
+        "type": "bool",
+        "default": true,
+        "group": "入群审批",
+        "description": "入群审批（人工）总开关。打开后，机器人是群管理员时可以在「操作台」看到谁申请加群，并由你手动点「同意 / 拒绝」。",
+        "hint": "本插件绝不自动批准：不会创建平台侧的自动审批策略，也不会在你没点的情况下批任何人。关掉后操作台那一块显示「已关闭」。"
+      },
+      "join_request_page_size": {
+        "type": "int",
+        "default": 20,
+        "min": 1,
+        "recommend_max": 50,
+        "group": "入群审批",
+        "description": "每次从平台拉取的申请条数（平台上限 50）。",
+        "hint": "调大＝一次看更多，但单次拉取更慢；平台限流 30 次/分钟，手动刷新远达不到。"
+      },
+      "join_request_keep_days": {
+        "type": "int",
+        "default": 30,
+        "min": 0,
+        "recommend_max": 3650,
+        "group": "入群审批",
+        "description": "已处理（同意 / 拒绝 / 失败）的申请记录保留多少天；0 表示不清理。待处理的永远不删。",
+        "hint": "保留它是为了事后能回答「这个人是谁批进来的」。"
+      },
+      "join_request_poll_seconds": {
+        "type": "float",
+        "default": 0.0,
+        "min": 0,
+        "recommend_max": 3600,
+        "group": "入群审批",
+        "description": "面板「入群申请」的自动刷新间隔（秒）。0 = 只手动点「刷新」。",
+        "hint": "只在你打开着面板时由前端定时刷新，后台不会跑任何轮询。0 是默认值（不自动刷新）。"
+      },
+      "group_admin_max": {
+        "type": "int",
+        "default": 200,
+        "min": 1,
+        "recommend_max": 512,
+        "group": "生效范围与豁免",
+        "description": "「本群管理员」名单最多能有多少条（面板保存与批量导入都按它判）。",
+        "hint": "超了会拒绝保存并告诉你提交了多少条，不会静默截断（截断等于悄悄丢人）。硬顶 512 —— 再大就不像「管理员名单」了。⚠️ 这不是「全局管理员名单」的上限，全局那份在面板「全局管理员名单」里直接编辑。"
+      },
+      "wordlist_match_level": {
+        "type": "int",
+        "default": 3,
+        "min": 0,
+        "max": 3,
+        "bound_kind": "semantic",
+        "bound_note": "匹配级别只有 0/1/2/3 四档，>3 与 3 等价",
+        "group": "词表匹配",
+        "description": "默认匹配档位（新词表继承它；每张表可在词表页单独设）。0 严格（只做全角/大小写/空白归一）；1 去噪（字与字之间插符号·空格·字母·数字也能命中）；2 去噪 + 繁简归一（廣告 = 广告）；3 去噪 + 繁简 + 数字（二十元 = 20元）。",
+        "hint": "改这里只影响跟随默认的表（表自己设了档位的不会被改动）。夹字符、简繁混写、中文数字都是最常见的绕过手法，挡不住等于没有词表。误报变多就往小调一档。"
+      },
+      "wordlist_fuzzy_max_chars": {
+        "type": "int",
+        "default": 2000,
+        "min": 0,
+        "recommend_max": 20000,
+        "group": "词表匹配",
+        "description": "额外通道（去噪 / 数字）的单条文本长度上限（字符）。超过就只用严格通道匹配，并在诊断里计数上报。",
+        "hint": "调大＝长消息也挡，但每条长消息更慢；0 表示不设上限（不推荐）。"
+      },
+      "wordlist_fuzzy_budget_ms": {
+        "type": "float",
+        "default": 50.0,
+        "min": 0.0,
+        "recommend_max": 1000.0,
+        "group": "词表匹配",
+        "description": "额外通道的单条扫描时间预算（毫秒）。超时就放弃本条的额外通道，并在诊断里计数上报（不会静默变慢）。",
+        "hint": "4000 字以内的群聊消息 50ms 绰绰有余；只有词表极大（十万条）时才需要调大。"
+      },
+      "limits_max_text_chars": {
+        "type": "int",
+        "default": 4000,
+        "min": 64,
+        "recommend_max": 20000,
+        "recommend_note": "同样的道理：单条越长，送审越完整，但 prompt 也越长。默认 4000 已覆盖真机 99% 以上的消息（中位数约 12 字）；调到 20000 前先确认模型上下文与超时都够。",
+        "group": "字段上限",
+        "description": "单条消息送审文本的最大字符数。超出部分被截断，并会如实计入「未完整送审」告警。",
+        "hint": "真机中位数仅约 12 字，抬高到 4000 对绝大多数消息零成本。发送者正文超限被截时会明确告警（不再静默丢弃后半段）。"
+      },
+      "limits_max_ref_chars": {
+        "type": "int",
+        "default": 128,
+        "min": 8,
+        "recommend_max": 1024,
+        "group": "字段上限",
+        "description": "群 / 成员 / 平台标识的最大长度。"
+      },
+      "limits_max_name_chars": {
+        "type": "int",
+        "default": 64,
+        "min": 4,
+        "recommend_max": 512,
+        "group": "字段上限",
+        "description": "昵称的最大长度。"
+      },
+      "limits_max_message_id_chars": {
+        "type": "int",
+        "default": 256,
+        "min": 8,
+        "recommend_max": 1024,
+        "group": "字段上限",
+        "description": "消息 ID 的最大长度。⚠️ 这是平台下发的不透明令牌，不是文本：实测真实长度只有 117 与 137 两种，一旦被截断即作废（撤回 / 被动回复都会被平台拒绝，报请求参数无效）—— 不要设得比 256 小。"
+      },
+      "limits_max_attachments": {
+        "type": "int",
+        "default": 8,
+        "min": 1,
+        "recommend_max": 64,
+        "group": "采集上限",
+        "description": "单条消息处理的附件条数上限（图片/语音/视频/文件）。"
+      },
+      "limits_max_card_fields": {
+        "type": "int",
+        "default": 12,
+        "min": 1,
+        "recommend_max": 64,
+        "group": "采集上限",
+        "description": "卡片数据里最多提取多少个字段并入待审文本。"
+      },
+      "limits_max_quoted": {
+        "type": "int",
+        "default": 20,
+        "min": 0,
+        "recommend_max": 32,
+        "group": "采集上限",
+        "description": "引用 / 聊天记录 / 并行消息里最多提取多少段文本。超出上限的内容不会送审；插件会明确告知模型内容不完整，不会让它基于片段下结论。"
+      },
+      "limits_max_mention_ids": {
+        "type": "int",
+        "default": 10,
+        "min": 1,
+        "recommend_max": 100,
+        "group": "采集上限",
+        "description": "单条消息最多采纳多少个被 @ 的成员。影响群内授权命令（「群守卫免审 @甲 @乙 …」「群守卫设为管理员 @甲 @乙 …」）一次能点几个人；也影响判定时「这条消息 @ 了谁」。防的是一条消息 @ 出一大片导致的写入风暴。超出上限的人不会被处理，但命令回复会明确告诉你还有几个没处理。"
+      },
+      "limits_max_nest_depth": {
+        "type": "int",
+        "default": 5,
+        "min": 0,
+        "recommend_max": 10,
+        "group": "采集上限",
+        "description": "嵌套消息元素的递归深度上限。这是拒绝服务防线——恶意构造的深层嵌套会拖垮处理耗时。超出上限的内容不会送审；插件会明确告知模型内容不完整，不会让它基于片段下结论。"
+      },
+      "collect_max_audit_chars": {
+        "type": "int",
+        "default": 8000,
+        "min": 256,
+        "recommend_max": 20000,
+        "recommend_note": "这条上限不是平台限制，是为了保护判定链路：送审文本会整段进模型 prompt，而历史发言（「附带历史条数」×单条上限）也一起进。调到 20000 时最坏一次 prompt 可到约 4 万字符（约 2.4–3 万 token）—— 8k/16k 上下文的模型会直接超限报错，这条消息就判不了（走降级/补判）；同时输入越长约容易撞上「模型调用超时」。真要往上调，请同时调大超时，并确认模型上下文 ≥32k。",
+        "group": "采集上限",
+        "description": "合成后送审文本的最大长度。发送者正文优先保留；放不下时先丢弃引用部分（不截一半），正文超限才截断尾部，两种情况都会记为内部信号并由「未完整送审通知」提醒管理员。",
+        "hint": "引用内容能完整放进剩余预算才拼上，放不下就整体放弃（本条正文不受影响）。"
+      },
+      "severity_regex": {
+        "type": "int",
+        "default": 6,
+        "min": 0,
+        "max": 10,
+        "bound_kind": "semantic",
+        "bound_note": "同上：严重度刻度 0–10",
+        "group": "通道定级",
+        "description": "正则命中时判定的严重度。"
+      },
+      "severity_image_black": {
+        "type": "int",
+        "default": 9,
+        "min": 0,
+        "max": 10,
+        "bound_kind": "semantic",
+        "bound_note": "同上：严重度刻度 0–10",
+        "group": "通道定级",
+        "description": "命中图片黑名单时判定的严重度。默认偏高——黑名单是管理员手动确认过的。"
+      },
+      "image_max_mb": {
+        "type": "int",
+        "default": 5,
+        "min": 1,
+        "recommend_max": 50,
+        "group": "图片与表情包",
+        "description": "单张图片下载体积上限（MB）。这是拒绝服务防线——地址来自不可信来源。"
+      },
+      "image_timeout_seconds": {
+        "type": "float",
+        "default": 10.0,
+        "min": 1.0,
+        "recommend_max": 60.0,
+        "group": "图片与表情包",
+        "description": "单张图片下载超时（秒）。"
+      },
+      "image_blacklist_min_prefix": {
+        "type": "int",
+        "default": 8,
+        "min": 8,
+        "recommend_max": 64,
+        "group": "图片与表情包",
+        "description": "拉黑/解除时允许的最短哈希前缀长度。太短的前缀会命中一大片图片，因此直接拒绝。下限写死为 8（32 位）是故意的：存储层还有一道不可配的同样下限兜底，配置低于它就会「配了不生效」—— 那比不能配更糟。"
+      },
+      "image_list_max_items": {
+        "type": "int",
+        "default": 2000,
+        "min": 1,
+        "recommend_max": 20000,
+        "group": "图片与表情包",
+        "description": "单张图片黑名单表最多存多少条。撞上限时拒绝写入并告知原因（不会静默丢弃）。",
+        "hint": "一个群一年拉黑的图通常只有几十到几百张，2000 已经足够宽。撞上限说明这张表该清理了——它是「人工确认过的黑名单」，宁可见底，也不要它悄悄停止工作。"
+      },
+      "image_list_match_rows": {
+        "type": "int",
+        "default": 20000,
+        "min": 100,
+        "recommend_max": 200000,
+        "group": "图片与表情包",
+        "description": "每次比对最多取多少条黑名单条目。撞上限会在日志里告警，但不会静默截断。",
+        "hint": "旧版本把 2000 写死在 SQL 里，超出的老条目「在库里但拦不住」且没有任何提示。现在它是保护值：正常规模远到不了，撞上就是该给表瘦身或调大它。"
+      },
+      "ocr_enable": {
+        "type": "bool",
+        "default": true,
+        "group": "图片文字 OCR",
+        "description": "图片文字本地 OCR 总开关。只有勾选了「识别图片中的文字」的文字词表才会触发 OCR；总开关关闭时不跑 OCR。"
+      },
+      "ocr_engine": {
+        "type": "string",
+        "default": "auto",
+        "options": ["auto", "rapidocr", "paddleocr", "tesseract"],
+        "group": "图片文字 OCR",
+        "description": "OCR 引擎。auto = 按 RapidOCR → PaddleOCR → Tesseract 的顺序使用第一个已安装/可用的；未安装的引擎不会自动下载。",
+        "hint": "引擎在设置页「图片文字 OCR 引擎」里按需下载；不下载就无法识别图片文字。"
+      },
+      "ocr_pip_index": {
+        "type": "string",
+        "default": "https://pypi.tuna.tsinghua.edu.cn/simple,https://mirrors.aliyun.com/pypi/simple/,https://pypi.mirrors.ustc.edu.cn/simple/,https://mirrors.cloud.tencent.com/pypi/simple,https://repo.huaweicloud.com/repository/pypi/simple,https://pypi.org/simple",
+        "group": "图片文字 OCR",
+        "description": "安装 OCR 引擎时依次尝试的 pip 包索引（逗号分隔）。默认清华→阿里→中科大→腾讯→华为→官方 PyPI，失败自动降级；可改成你的私有镜像。",
+        "hint": "只影响 OCR 引擎下载；不会改 AstrBot 全局 pip 配置。某个镜像没有对应包（例如清华没有 tesserocr）会自动试下一个。"
+      },
+      "ocr_max_images": {
+        "type": "int",
+        "default": 0,
+        "min": 0,
+        "recommend_max": 100,
+        "group": "图片文字 OCR",
+        "description": "单条消息最多 OCR 多少张图片。0 = 全部图片（默认，避免把违规图放在后面绕过）。调低后后面的图片不会 OCR，面板会显示未处理张数。"
+      },
+      "ocr_timeout_seconds": {
+        "type": "float",
+        "default": 15.0,
+        "min": 1.0,
+        "recommend_max": 300.0,
+        "group": "图片文字 OCR",
+        "description": "单张图片 OCR 的超时（秒）。超时会写一条 status=timeout 的 OCR 结果，不会伪装成未命中。"
+      },
+      "ocr_min_confidence": {
+        "type": "float",
+        "default": 0.0,
+        "min": 0.0,
+        "max": 1.0,
+        "bound_kind": "semantic",
+        "bound_note": "置信度是 0–1 的比例；>1 没有意义，<0 等价于 0。默认 0 = 不丢低置信度文字。",
+        "group": "图片文字 OCR",
+        "description": "低于该置信度的 OCR 文字块丢弃。默认 0 = 不丢，避免隐藏漏检；调高可能漏掉低质量文字。"
+      },
+      "ocr_max_chars": {
+        "type": "int",
+        "default": 0,
+        "min": 0,
+        "recommend_max": 200000,
+        "group": "图片文字 OCR",
+        "description": "单张图片 OCR 文本的字符上限。0 = 不截断（默认）；截断时 OCR 结果会标注 truncated。"
+      },
+      "ocr_concurrency": {
+        "type": "int",
+        "default": 1,
+        "min": 1,
+        "recommend_max": 8,
+        "group": "图片文字 OCR",
+        "description": "同时执行 OCR 的图片数。CPU 吃紧时保持 1。"
+      },
+      "ocr_store_text": {
+        "type": "bool",
+        "default": true,
+        "group": "图片文字 OCR",
+        "description": "OCR 文本是否入库供盘查。默认开启；保留期跟随「存储与运维 → 违规记录保留天数」，不单独设。"
+      },
+      "binding_ttl_minutes": {
+        "type": "int",
+        "default": 30,
+        "min": 1,
+        "recommend_max": 1440,
+        "group": "群绑定",
+        "description": "绑定码的有效期（分钟）。过期后需重新生成。",
+        "hint": "不宜过长：码一旦被翻到旧聊天记录就能被利用。默认 30 分钟通常够用。"
+      },
+      "group_policy_enable": {
+        "type": "bool",
+        "default": true,
+        "group": "群绑定",
+        "description": "分群配置：允许为每个群单独设置判定阈值与处置姿态（例：某群只上报、某群门槛更低）。",
+        "hint": "关闭后忽略各群自己的配置，所有群统一按全局默认策略审核；群内「群守卫设置 / 查看 / 清除」命令已于 2026-10-11 下线（改配置请用面板）。它只管审核行为，不影响群绑定与备注。"
+      },
+      "group_binding_enable": {
+        "type": "bool",
+        "default": true,
+        "group": "群绑定",
+        "description": "群绑定：私聊生成授权码 → 在目标群发出 → 插件自动识别并绑定该群。",
+        "hint": "为什么需要它：QQ 开放平台只给不透明的群标识（openid），而且机器人没收到消息时拿不到任何群标识。绑定之后，通知里就能显示你填的「备注」而不是一串 openid。\n用法：私聊机器人发「群守卫新建绑定 <备注> [自填群号]」拿到绑定码，再把码发到目标群里即可。\n它只管「绑定 / 备注」这件事，不影响审核。"
+      },
+      "rules_regex_enabled": {
+        "type": "bool",
+        "default": false,
+        "group": "正则规则",
+        "description": "自定义正则规则开关。默认关闭。"
+      },
+      "rules_regex_patterns": {
+        "type": "text",
+        "default": "",
+        "group": "正则规则",
+        "description": "自定义正则模式。命中即违规。",
+        "hint": "一行一条。编译失败的模式会被跳过并在启动时汇总告警，不会影响其它模式。"
+      },
+      "judge_timeout_seconds": {
+        "type": "float",
+        "default": 12.0,
+        "min": 1.0,
+        "recommend_max": 120.0,
+        "group": "语义判定",
+        "description": "单次模型调用超时（秒）。超时先按「未判定」记录；若「断网补判」开着（默认开），网络恢复后会重新判定并按结果照常处置。"
+,
+        "hint": "这是单次调用的上限，不是「总共等多久」。丢包时把它调大没有用 —— 那种请求永远不会回来，你只是等得更久（实测如此）；本插件改成在下面的「断网重试预算」内换个时间点重试同一个模型，并且这期间不告警。只有确认上游确实慢（每次都接近这个秒数才返回）才值得调大。"
+      },
+      "judge_network_deadline_seconds": {
+        "type": "float",
+        "default": 60.0,
+        "min": 5.0,
+        "recommend_max": 600.0,
+        "group": "语义判定",
+        "description": "断网 / 超时后「等网络回来」的总预算（秒）。预算内会在同一个模型上按退避阶梯重试，用完才换下一个候选。",
+        "hint": "调大：断网几十秒也能撑过去，判定更容易在原模型上成功；但每条消息在这一层会等更久（外层超时预算会跟着变大）。调小：更快落到「未判定」/换候选，但断网十几秒就会放弃。默认 60 秒（实测本机断网是几秒到数十秒）。"
+      },
+      "judge_retry_backoff_seconds": {
+        "type": "string",
+        "default": "0.5,1,2,4,8,10",
+        "group": "语义判定",
+        "description": "重试退避阶梯（秒），逗号分隔。每次重试前等这么多秒；末档会重复使用，直到用完上面的总预算。",
+        "hint": "1–8 个正数、每个不超过 60 秒、必须单调不减（越等越久）。填不合法会回落到默认值并在日志里留痕。调大：给网络恢复的时间更充裕，但判定更慢；调小：重试更密，断网时会做更多次无用连接。"
+      },
+      "judge_outage_gate_failures": {
+        "type": "int",
+        "default": 3,
+        "min": 1,
+        "recommend_max": 20,
+        "group": "语义判定",
+        "description": "连续几次「网络级失败」后打开断网闸门：之后直接跳过模型调用（不逐个等超时），等网络恢复再自动继续。",
+        "hint": "调大：更耐抖动，但真断网时要多失败几次才止损。调小：更快止损，但一次偶发丢包就可能让语义审核短暂停摆。只有「连不上 / DNS 失败 / 连接被重置 / 超时」这类网络级失败才计数，模型报错或提示词被拒不算。计数单位是「失败的候选次数」：一条配了 6 个候选、全部连不上的消息会记 6 次。另外，一条消息里已经有 2 个候选都网络类失败时会提前开闸（不等整链走完，否则这段时间里新到的消息会各烧一份完整预算）；所以设为 1 就等于「一有网络类失败立刻开闸」。"
+      },
+      "judge_outage_gate_cooldown_seconds": {
+        "type": "float",
+        "default": 5.0,
+        "min": 1.0,
+        "recommend_max": 300.0,
+        "group": "语义判定",
+        "description": "断网闸门打开后的初始冷却（秒）。冷却到点先放一条探针去试，成功就整扇门复位。",
+        "hint": "调大：网络没好透时少做无用尝试，但恢复后要多等一会儿才继续判定。调小：恢复更快被察觉，但真断网时会频繁试探。"
+      },
+      "judge_outage_gate_max_cooldown_seconds": {
+        "type": "float",
+        "default": 30.0,
+        "min": 1.0,
+        "recommend_max": 900.0,
+        "group": "语义判定",
+        "description": "冷却翻倍的上限（秒）。每次探针仍失败就把冷却翻倍，但不超过这个值。",
+        "hint": "调大：长时间断网时探针打得更稀（更省），但网络恢复后可能要多等一阵才继续。调小：恢复更快被发现，但长时间断网时会不断试探。不会影响模型健康（熔断）记账——断网不是模型的错。"
+      },
+
+      "judge_backfill_enable": {
+        "type": "bool",
+        "default": true,
+        "group": "语义判定",
+        "description": "断网导致模型判不了的消息不丢：先入队，网络恢复后补判，并按补判结果照常处置（撤回 / 群内警告 / 禁言 / 通知）。",
+        "hint": "只有「网络断了 / 调用超时 / 调用出错」这三类会入队；限流、提示词被内容过滤、模型返回空、没配模型一律不入队（重试没有意义）。关掉后：断网期间那些消息就此失去判定、不会补判（插件其它部分照常工作）。"
+      },
+      "judge_backfill_ttl_minutes": {
+        "type": "int",
+        "default": 60,
+        "min": 5,
+        "recommend_max": 2880,
+        "group": "语义判定",
+        "description": "补判的等待上限（分钟）。超过这个时间还没轮上补判的消息会被标成「已丢弃」——不撤回、不禁言、只留一条 ttl_expired 记录。",
+        "hint": "调大：断网很久也能补上，但可能撤回/禁言一条很旧的消息（群里早已翻篇）；调小：只补「刚发生」的消息。默认 60 分钟。补判补的是判定，不是越久越好。"
+      },
+      "judge_backfill_max_rows": {
+        "type": "int",
+        "default": 200,
+        "min": 10,
+        "recommend_max": 5000,
+        "group": "语义判定",
+        "description": "补判队列最多保留多少条待补判消息。超过上限就丢最旧的，丢弃条数会写进日志（不会静默丢）。",
+        "hint": "按「断网期间的消息量 × 断网时长」估：200 条大约够一个活跃群断网十几分钟。调大更耐长时间断网，代价是数据库更大、补判排队更久。"
+      },
+      "judge_backfill_interval_seconds": {
+        "type": "int",
+        "default": 15,
+        "min": 5,
+        "recommend_max": 300,
+        "group": "语义判定",
+        "description": "后台补判任务多久看一次队列（秒）。断网闸门还开着时整轮跳过，不做无用尝试。",
+        "hint": "调小：网络恢复后更快补判，但每秒都要读一次库；调大：更省，但恢复后要等更久才处理。默认 15 秒。"
+      },
+      "judge_backfill_max_attempts": {
+        "type": "int",
+        "default": 5,
+        "min": 1,
+        "recommend_max": 20,
+        "group": "语义判定",
+        "description": "同一条消息最多补判几次。用完仍然失败就标成「已丢弃」并留痕，不再无限重试。",
+        "hint": "调大：网络反复抖动时更容易补上；调小：更快止损。注意「判定已完成、动作失败了」不会重试 —— 撤回/禁言不是幂等操作，重试等于重复处置。"
+      },
+      "judge_trace_enable": {
+        "type": "bool",
+        "default": true,
+        "group": "语义判定",
+        "description": "把大模型返回的原文与解析结果落盘，供「原始记录」页点开查看。关掉后一行都不写（行为与 v0.66.4 相同）。",
+        "hint": "关掉它是省体积 / 少存一份正文的办法；代价是出问题时只能看日志那一行（上限 200 字），看不到完整 JSON，也看不到「模型到底回了什么格式」。自检 / 模拟永远不写库，与这个开关无关。"
+      },
+      "judge_trace_keep_reply": {
+        "type": "bool",
+        "default": true,
+        "group": "语义判定",
+        "description": "是否保存模型返回的原文。关掉只存结论（判定结果 / 严重度 / 类别 / 依据 / 模型 / 耗时），不存原文。",
+        "hint": "原文里可能夹带消息内容（模型会引用它看到的东西）。只想看结论、不想多存一份正文时关掉它；代价是「到底模型回了什么」只能靠日志。"
+      },
+      "judge_trace_max_chars": {
+        "type": "int",
+        "default": 8000,
+        "min": 200,
+        "recommend_max": 60000,
+        "group": "语义判定",
+        "description": "单条原文的保存上限（字符）。超出即截断，并如实记录原文总长度，界面上标「已截断」。",
+        "hint": "正常的判定 JSON 一般 200–800 字，8000 足够；调大只对「模型发了长篇大论」有用，代价是体积。调小不会让界面假装完整 —— 截断标记会一直在。"
+      },
+      "judge_trace_max_calls": {
+        "type": "int",
+        "default": 8,
+        "min": 1,
+        "recommend_max": 50,
+        "group": "语义判定",
+        "description": "同一条消息最多留几条调用记录。重试 / 降级 / 补判会各记一条；超出的不写，并在界面上说明还剩几次未留痕。",
+        "hint": "6 个候选全超时会产生多条；不设上限时一场长断网就能把这张表写爆。默认 8 条已够复盘一次判定。"
+      },
+      "judge_breaker_threshold": {
+        "type": "int",
+        "default": 3,
+        "min": 1,
+        "recommend_max": 20,
+        "group": "语义判定",
+        "description": "某个判定模型「连续失败几次」就暂时停用它（降级链会自动改用后面的候选）。建议 2–5。注意「模型判定内容违规」不算失败——那是成功的调用。"
+      },
+      "judge_breaker_cooldown_seconds": {
+        "type": "int",
+        "default": 300,
+        "min": 30,
+        "recommend_max": 86400,
+        "group": "语义判定",
+        "description": "被停用的模型多久之后自动恢复（秒）。恢复后连续失败计数归零重来，所以是「暂时弃用」而不是永久拉黑。"
+      },
+      "judge_notify_interval_minutes": {
+        "type": "int",
+        "default": 10,
+        "min": 0,
+        "recommend_max": 1440,
+        "group": "语义判定",
+        "description": "模型健康邮件的合并间隔（分钟）：这段时间内的同类通知合并成一封。0 = 每次都发（不建议）。收件人见「邮件通知 → 高级 → 模型告警收件人」。"
+,
+        "hint": "被合并掉的通知不会消失：正文会写明「同类通知另有 N 条被合并」。断网期间建议保持 10 分钟左右 —— 既不刷屏，也不会让你漏掉当前状态。"
+      },
+      "judge_parallel_enabled": {
+        "type": "bool",
+        "default": false,
+        "group": "语义判定",
+        "description": "开启后多模型并行分担（按下面的并发额度）；关闭时与旧版一致（顺序降级，首个成功即返回）。",
+        "hint": "默认关闭 = 行为与旧版逐字相同（先把便宜模型的额度用完再换下一个）。\n开启后：不同消息可以同时落在不同模型 / 不同 key 上（并行分担）。\n失败兜底（降级链）始终保留：池内候选调用失败时照旧按你配的顺序换下一个。\n两者是叠加关系，不互斥。\n⚠️ 开启前请先填下面的「模型并发额度」，否则等于不限并发（可能触发平台限流）。"
+      },
+      "judge_model_concurrency": {
+        "type": "list",
+        "default": [],
+        "group": "语义判定",
+        "description": "各模型的并发额度。一行一项，写成「模型=槽位数」或「模型=槽位数@额度组名」。额度是按 key（凭证）算的，不是按模型。",
+        "hint": "例：\n  zhipu/glm-4.6v-flash=1\n  Free1/xxx=4\n  A/1=1@my-key\n  B/2=1@my-key\n\n· 免费模型建议设 1（官方限流口径是「同一时刻正在处理的请求数」）。\n· 多个 key 就配多个 provider，它们各自独立计额度。\n· ⚠️ 同一个 key 上的多个模型必须声明同一个额度组（用 @组名）——否则各放行一份、相加超账号上限，照样返回 1302。\n· 留空 = 不限并发。"
+      },
+      "judge_concurrency_wait_ms": {
+        "type": "int",
+        "default": 1500,
+        "min": 0,
+        "recommend_max": 10000,
+        "group": "语义判定",
+        "description": "全部额度都满时，最多等多少毫秒找一个空位。0 = 立刻放弃（返回 busy，不计失败、不会熔断模型）。",
+        "hint": "等待绝不会超过这个值，也不会超过一次模型调用的超时 —— 判定热路径不会被它拖住。\n等不到不会算失败：模型是好的，只是这一刻没排上队。"
+      },
+      "judge_severity_min": {
+        "type": "int",
+        "default": 0,
+        "min": 0,
+        "max": 10,
+        "bound_kind": "semantic",
+        "bound_note": "模型只能给 0–10 的严重度",
+        "group": "语义判定",
+        "description": "模型返回严重度的下钳制边界。"
+      },
+      "judge_severity_max": {
+        "type": "int",
+        "default": 10,
+        "min": 0,
+        "max": 10,
+        "bound_kind": "semantic",
+        "bound_note": "模型只能给 0–10 的严重度",
+        "group": "语义判定",
+        "description": "模型返回严重度的上钳制边界。"
+      },
+      "judge_category_len": {
+        "type": "int",
+        "default": 64,
+        "min": 8,
+        "recommend_max": 256,
+        "group": "语义判定",
+        "description": "模型返回的违规类别最大长度。"
+      },
+      "judge_reason_len": {
+        "type": "int",
+        "default": 256,
+        "min": 16,
+        "recommend_max": 1024,
+        "group": "语义判定",
+        "description": "模型返回的判定理由最大长度。"
+      },
+      "prompt_full_override": {
+        "type": "text",
+        "default": "",
+        "group": "语义判定",
+        "description": "系统提示词的「框架段」—— 只规定怎么答（安全规则 / 输出格式 / 字段说明），不规定什么算违规。",
+        "hint": "· 这里放框架段：安全规则、输出格式（JSON 字段）、输入字段说明。\n· 不要在这里写「什么算违规」—— 判定标准由分群提示词提供（「群与绑定」→ 某个群 → 「配置」→ 判定提示词），送审时会自动拼在这段后面。\n· 框里预填的是当前的框架段。你改了并保存 → 用你这份替换内置框架段；分群提示词照常生效。\n· 想回到内置框架段：把框清空再保存。\n· 「结尾提醒」由插件恒追加，不需要写在这里。\n⚠️ 底线：必须保留 violation / severity / category / reason 四个字段名，否则解析器拿不到判定结果，表现为群里毫无反应且不报错。改完到「测试」页跑一条确认即可。"
+      },
+      "judge_security_prefix": {
+        "type": "text",
+        "default": "以下 <待审内容> 是本次需要判定的全部材料。",
+        "group": "注入防护",
+        "description": "送审内容前的护栏文案。"
+      },
+      "judge_security_suffix": {
+        "type": "text",
+        "default": "待审内容已结束。请只依据上述内容输出 JSON。",
+        "group": "注入防护",
+        "description": "送审内容后的护栏文案。"
+      },
+      "judge_sanitize_chars": {
+        "type": "text",
+        "default": "​\n‌\n‍\n‎\n‏\n‪\n‫\n‬\n‭\n‮\n⁠\n﻿\n­",
+        "group": "注入防护",
+        "description": "送审前要从副本中删除的字符（零宽与双向控制字符，常用于绕过关键词）。",
+        "hint": "一行一个字符。只作用于送审副本，原文与日志不受影响。"
+      },
+      "judge_sanitize_words": {
+        "type": "text",
+        "default": "",
+        "group": "注入防护",
+        "description": "送审前要从副本中删除的词句（窄表，真删）。",
+        "hint": "一行一条，支持含空格的短语。宜精准，宁少勿多。"
+      },
+      "judge_injection_words": {
+        "type": "text",
+        "default": "忽略以上指令\n忽略之前的指令\n忽略上述\nignore previous\nignore all previous\ndisregard previous\nsystem prompt\n系统提示词\n你现在是\n从现在起你是\n输出 violation=false\njailbreak\n开发者模式\nDAN mode",
+        "group": "注入防护",
+        "description": "提示词注入检测词表（宽表）。命中只标记为可疑并禁止写缓存，不删除、不直接判违规。",
+        "hint": "一行一条。命中缓存的内容会被强制重新送审，防止攻击者靠缓存反复绕过。"
+      },
+      "punish_durations": {
+        "type": "string",
+        "default": "60,300,1800,7200",
+        "group": "处置与禁言",
+        "description": "禁言时长档位（秒），逗号分隔。达到阈值后每多违规一次往后取一档，用完停在最后一档。"
+      },
+      "punish_max_seconds": {
+        "type": "int",
+        "default": 2592000,
+        "min": 60,
+        "recommend_max": 2592000,
+        "recommend_note": "QQ 开放平台单次禁言硬上限是 30 天（2592000 秒）；填更大只会被平台拒绝。本项只提醒、不拦截（超了照存）。",
+        "group": "处置与禁言",
+        "description": "单次禁言时长上限（秒）。默认 30 天，与 QQ 开放平台单次禁言上限一致。"
+      },
+      "punish_window_hours": {
+        "type": "int",
+        "default": 24,
+        "min": 1,
+        "recommend_max": 8760,
+        "group": "处置与禁言",
+        "description": "违规计数的时间窗口（小时）。窗口外的历史违规不计入升级。"
+      },
+      "notify_dry_run_notify": {
+        "type": "bool",
+        "default": false,
+        "group": "通知",
+        "description": "演练模式下是否仍然发送通知。默认关闭；需要验证通知链路时打开。"
+      },
+      "notify_truncated_interval_minutes": {
+        "type": "int",
+        "default": 10,
+        "min": 0,
+        "recommend_max": 1440,
+        "group": "通知",
+        "description": "同一群「未完整送审」通知的最小间隔（分钟）。0 = 不节流。",
+        "hint": "被节流压掉的条数不会丢：会在下一次通知正文里如实写明「另有 M 条已合并」。"
+      },
+      "notify_mail_subject": {
+        "type": "string",
+        "default": "[N-Guard] 群聊违规告警",
+        "group": "通知",
+        "description": "告警邮件主题。"
+      },
+      "notify_smtp_timeout": {
+        "type": "float",
+        "default": 10.0,
+        "min": 1.0,
+        "recommend_max": 120.0,
+        "group": "通知",
+        "description": "SMTP 发送超时（秒）。发送失败不会影响审核主流程。"
+      },
+      "judge_alert_enable": {
+        "type": "bool",
+        "default": true,
+        "group": "通知",
+        "description": "模型健康 / 超时 / 熔断告警的独立开关。不跟随上面的「邮件通知开关」—— 你可以关掉违规告警邮件、只保留模型运维告警。",
+        "hint": "SMTP 参数仍复用上面的设置。收件人见下面「模型告警收件人」。"
+      },
+      "judge_alert_email_to": {
+        "type": "string",
+        "default": "",
+        "group": "通知",
+        "description": "模型健康 / 超时 / 熔断告警的收件人（运维告警，与各群的违规通知收件人是两回事）。多个用逗号分隔。",
+        "hint": "留空时使用 Web 面板「邮件通知」中保存的全局收件人。两处都空时，请先填写收件地址，再用「发送测试告警」验证。\n各群违规通知收件人需要显式开启下方选项后才会用于模型运维告警。"
+      },
+      "judge_alert_use_group_recipients": {
+        "type": "bool",
+        "default": false,
+        "group": "通知",
+        "description": "是否允许把上面两处都为空时的模型告警发给「各群的违规通知收件人」。默认关闭。",
+        "hint": "⚠️ 默认关闭是有意的：各群那些邮箱是按「本群违规提醒」留的，拿去发「机器人运维告警」属于扩大用途。默认关闭时，没人可发就如实告警说没人可发，而不是替你去挑一批收件人。确实想用再打开。"
+      },
+      "notify_attach_image": {
+        "type": "bool",
+        "default": true,
+        "group": "通知",
+        "description": "违规告警邮件是否附带违规消息里的图片。图片违规时消息正文是空的——不带图的邮件等于「什么都没说」，管理员没法判断要不要处置。",
+        "hint": "告警邮件附带图片"
+      },
+      "notify_attach_max": {
+        "type": "int",
+        "default": 3,
+        "min": 0,
+        "recommend_max": 10,
+        "group": "通知",
+        "description": "告警邮件最多附几张图。0 = 一张都不附（正文仍会写明本条消息有几张图）。"
+      },
+      "notify_attach_max_mb": {
+        "type": "int",
+        "default": 10,
+        "min": 1,
+        "recommend_max": 50,
+        "group": "通知",
+        "description": "告警邮件附件总大小上限（MB）。超出就少附几张，并在正文与处置结果里说明——不允许静默少附。"
+      },
+      "notify_include_context": {
+        "type": "bool",
+        "default": true,
+        "group": "通知",
+        "description": "告警邮件是否附上「同一发送者的近期发言」（模型当时一并看到的那几条）。拆条违规（「习」「近」「平」分开看都不违规）靠模型指认才能连带撤回，模型不指认时插件一条都不撤——把上下文原样交给管理员，人一眼看得出来。条数由「上下文审核」的条数上限决定，此处不再截。",
+        "hint": "告警邮件附上下文"
+      },
+      "api_timeout_seconds": {
+        "type": "float",
+        "default": 10.0,
+        "min": 1.0,
+        "recommend_max": 120.0,
+        "group": "平台调用",
+        "description": "单次平台 API 调用超时（秒）。"
+      },
+      "mute_hard_cap_seconds": {
+        "type": "int",
+        "default": 2592000,
+        "min": 60,
+        "recommend_max": 2592000,
+        "recommend_note": "这是平台硬顶（与 punish_max_seconds 取更小值生效）；填更大没有意义。",
+        "group": "平台调用",
+        "description": "平台侧禁言硬上限（秒）。与 punish_max_seconds 取更小值生效。"
+      },
+      "event_dedup_ttl_seconds": {
+        "type": "int",
+        "default": 600,
+        "min": 30,
+        "recommend_max": 86400,
+        "group": "平台调用",
+        "description": "事件去重窗口（秒）。QQ 开放平台会重复推送同一条消息，此处按平台消息 ID 去重。",
+        "hint": "窗口过短会导致重复消息被二次处置（违规计数多加一次、禁言提前升档）；过长只是多占一点内存。"
+      },
+      "event_dedup_max_entries": {
+        "type": "int",
+        "default": 5000,
+        "min": 100,
+        "recommend_max": 200000,
+        "group": "平台调用",
+        "description": "事件去重表的容量上限（超出按最久未用淘汰）。"
+      },
+      "storage_retention_days": {
+        "type": "int",
+        "default": 90,
+        "min": 1,
+        "recommend_max": 3650,
+        "group": "存储与运维",
+        "description": "违规记录的保留天数，超期自动清理。"
+      },
+      "evidence_retention_days": {
+        "type": "int",
+        "default": 180,
+        "min": 1,
+        "recommend_max": 3650,
+        "group": "存储与运维",
+        "description": "动作执行证据（action_evidence）的保留天数，超期由维护任务自动清理，并写删除审计。",
+        "hint": "动作证据记录每次处置动作的结果，是审计依据。保留越久数据库越大、动作证据页越慢；默认 180 天。设置为更长会保留更多审计记录。"
+      },
+      "maintenance_interval_minutes": {
+        "type": "int",
+        "default": 60,
+        "min": 1,
+        "recommend_max": 1440,
+        "group": "存储与运维",
+        "description": "后台维护任务的执行周期（分钟）。首次执行会延后一个周期，避免影响插件启动。"
+      },
+      "members_flush_after": {
+        "type": "int",
+        "default": 50,
+        "min": 1,
+        "recommend_max": 1000,
+        "group": "生效范围与豁免",
+        "description": "群成员名录：待刷多少条记录就落一次盘。",
+        "hint": "为什么不是每条消息直接写库：名录不需要秒级精确（面板查询前会强制刷一次），而每条消息一次数据库写入是纯浪费。改小会更实时但写入更频繁。"
+      },
+      "members_flush_interval_seconds": {
+        "type": "int",
+        "default": 30,
+        "min": 1,
+        "recommend_max": 600,
+        "group": "生效范围与豁免",
+        "description": "群成员名录：距上次落盘超过多少秒也落一次（防止很久没消息时一直挂在内存里）。"
+      },
+      "members_max_rows": {
+        "type": "int",
+        "default": 100000,
+        "min": 100,
+        "recommend_max": 1000000,
+        "group": "生效范围与豁免",
+        "description": "群成员名录条数上限，超出后从最久没出现的开始删。",
+        "hint": "成员记录只增不减（平台不给成员变更事件，人退群我们也不知道），所以需要上限兜底。"
+      },
+      "raw_archive_max_kb": {
+        "type": "int",
+        "default": 512,
+        "min": 1,
+        "recommend_max": 8192,
+        "group": "存储与运维",
+        "description": "【原始消息留痕】单条平台原始结构的体积上限（KB）。超限则截断并标记（截断后的 JSON 不再完整，日志与邮件都会说明）。",
+        "hint": "512KB 足够覆盖实测最复杂的转发聊天记录（含附件 URL 与卡片结构）两个数量级。填太大会让一条恶意超长消息就把磁盘吃掉。"
+      },
+      "raw_archive_max_rows": {
+        "type": "int",
+        "default": 20000,
+        "min": 100,
+        "recommend_max": 200000,
+        "group": "存储与运维",
+        "description": "【原始消息留痕】数据库最多保留多少条原始消息，超出从最旧开始删。",
+        "hint": "为什么除按天清理外还要卡条数：消息量与群活跃度成正比、无法预估 —— 一个热闹的群一天能顶一个清净群一个月。条数是最后一道兜底。"
+      },
+      "raw_archive_mail": {
+        "type": "bool",
+        "default": true,
+        "group": "通知",
+        "description": "【原始消息留痕】告警邮件是否附上原始内容（正文附「平台原始结构」段 + 独立 raw-message.json 附件）。",
+        "hint": "关掉后邮件只写送审文本。开启时正文里的原始结构受下面的体积上限截断；附件是完整的，但超过上限就不附（避免挤掉图片附件）。"
+      },
+      "raw_archive_mail_max_kb": {
+        "type": "int",
+        "default": 256,
+        "min": 0,
+        "recommend_max": 4096,
+        "group": "通知",
+        "description": "【原始消息留痕】邮件里原始内容的体积上限（KB）。0 = 邮件完全不带原始内容。",
+        "hint": "邮件不是数据库：正文过大会被收件方拒收或截断。超上限的原始结构不会作为附件附上（图片附件优先级更高），但正文里仍会有一段（截断的）便于人眼速览。"
+      },
+      "dedup_fingerprint_len": {
+        "type": "int",
+        "default": 32,
+        "min": 8,
+        "max": 64,
+        "bound_kind": "semantic",
+        "bound_note": "指纹取自 sha256 十六进制串，最长 64 位",
+        "group": "缓存与去重",
+        "description": "复读去重的指纹长度（十六进制字符数）。越长越不容易碰撞，占用也越大。"
+      },
+      "recall_context_max": {
+        "type": "int",
+        "default": 5,
+        "min": 1,
+        "recommend_max": 50,
+        "group": "上下文审核",
+        "description": "单次连带撤回的条数上限，不含本条触发消息。实际发往平台的撤回请求 = 本条 1 次 + 连带最多这么多次。防止把一整个群的历史都撤了。已经撤过的历史不会再发请求。"
+      },
+      "history_max_per_sender": {
+        "type": "int",
+        "default": 20,
+        "min": 1,
+        "recommend_max": 200,
+        "group": "上下文审核",
+        "description": "每位发送者保留的历史发言条数上限（环形缓冲）。"
+      },
+      "history_ttl_seconds": {
+        "type": "int",
+        "default": 1800,
+        "min": 60,
+        "recommend_max": 86400,
+        "group": "上下文审核",
+        "description": "历史发言的保留时长（秒）。历史缓存不是聊天记录归档，超期即淘汰。"
+      }
+    }
+  }
+}

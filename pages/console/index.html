@@ -1,0 +1,747 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <title>N-Guard 控制台</title>
+    <!-- 纯静态资源：无 CDN、无外部 http(s) 引用 -->
+    <style>
+      :root {
+        --bg: #f6f7f9; --panel: #fff; --border: #e3e6ea; --fg: #1f2328; --muted: #6b7280;
+        --accent: #2f6feb; --warn: #b45309; --danger: #b42318; --ok: #15803d;
+        --radius: 10px;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #16181d; --panel: #1e2127; --border: #30353d; --fg: #e6e8eb;
+          --muted: #9aa3af; --accent: #6ea8fe; --warn: #f0b34e; --danger: #f87171; --ok: #6ee7a0;
+        }
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--bg); color: var(--fg);
+        font: 14px/1.6 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+      .app { max-width: 1100px; margin: 0 auto; padding: 16px; }
+      .topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+      .brand { display: flex; align-items: center; gap: 10px; }
+      .brand h1 { font-size: 17px; margin: 0; }
+      .brand p { margin: 0; color: var(--muted); font-size: 12px; }
+      .logo { display: inline-flex; width: 34px; height: 34px; align-items: center; justify-content: center;
+        border-radius: 9px; background: var(--accent); color: #fff; }
+      .btn { border: 1px solid var(--border); background: var(--panel); color: var(--fg);
+        border-radius: 8px; padding: 6px 12px; cursor: pointer; font-size: 13px; }
+      .btn:hover { border-color: var(--accent); }
+      /* 禁用的按钮必须**看得出来**不能点。
+         踩过的坑：把撤销按钮禁用了却不给任何视觉区分，用户点了没反应，
+         直接得出"按钮坏了"的结论 —— 看起来能点、实际点不动，比报错更糟。 */
+      .btn:disabled { opacity: .45; cursor: not-allowed; border-style: dashed; }
+      .btn:disabled:hover { border-color: var(--border); }
+      .btn-sm { padding: 4px 10px; font-size: 12px; }
+      .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+      .btn-danger { color: var(--danger); }
+      .banner { margin-bottom: 12px; padding: 9px 12px; border-radius: 8px;
+        background: color-mix(in srgb, var(--warn) 14%, transparent);
+        border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); font-size: 13px; }
+      /* ── 标签页导航：这就是"分多标签"的核心 ───────────────── */
+      .tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px;
+        background: var(--panel); border: 1px solid var(--border);
+        border-radius: var(--radius) var(--radius) 0 0; border-bottom: none; }
+      .tab { border: 1px solid transparent; background: transparent; color: var(--muted);
+        border-radius: 8px; padding: 7px 14px; cursor: pointer; font-size: 13px; white-space: nowrap; }
+      .tab:hover { color: var(--fg); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+      .tab[aria-selected="true"] { background: var(--accent); color: #fff; font-weight: 600; }
+      .views { background: var(--panel); border: 1px solid var(--border);
+        border-radius: 0 0 var(--radius) var(--radius); padding: 16px; min-height: 320px; }
+      .view { display: none; }
+      .view.is-active { display: block; }
+      .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
+      .card { border: 1px solid var(--border); border-radius: 9px; padding: 12px; background: var(--bg); }
+      .card h3 { margin: 0 0 6px; font-size: 13px; color: var(--muted); font-weight: 600; }
+      .card .v { font-size: 22px; font-weight: 700; }
+      table { width: 100%; border-collapse: collapse; font-size: 13px; }
+      th, td { text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--border); vertical-align: top; }
+      th { color: var(--muted); font-weight: 600; white-space: nowrap; }
+      code { background: var(--bg); border: 1px solid var(--border); border-radius: 5px;
+        padding: 1px 5px; font-size: 12px; }
+      /* 群/成员标识：**完整显示**（它是拿去复制的，不能截断）。
+         32 位 openid 会把表格撑宽，所以允许在标识内部换行 ——
+         宁可换行也不要出现横向滚动条把后面的列挤出屏幕。
+
+         ★ 2026-10-16 修正（用户：违规记录页「群标识」被挤成每行一两个字、整表极高）：
+         换行**必须**发生在"有宽度预算"的那一列。把 `max-width` 写在 `code.copiable`
+         上只约束**行内块自身**，对**列宽**没有约束力 —— 表格自动布局按内容宽度分配，
+         而 `word-break: break-all` 又让这一列的 min-content = 1 个字符
+         ⇒ 「群标识」列会被挤到每行一两个字。
+         修法：把宽度预算写在这一列（`td.refcell`）上，并让「原文」列（`td.excerpt`，
+         它本来就允许折行）去吸收剩余宽度。 */
+      /* 操作台：每个操作一张卡片，风险等级用颜色区分 */
+      .opcard { border: 1px solid var(--border); border-radius: 9px; padding: 10px 12px;
+        margin: 8px 0; background: var(--bg); }
+      .opcard h4 { margin: 0 0 4px; font-size: 13px; }
+      .opcard.risk-high { border-left: 3px solid var(--danger); }
+      .opcard.risk-medium { border-left: 3px solid var(--warn); }
+      .opcard.risk-low { border-left: 3px solid var(--ok); }
+      .oplimits { margin: 6px 0; padding-left: 18px; font-size: 12px; color: var(--muted); }
+      .opresult { margin-top: 8px; padding: 7px 9px; border-radius: 6px; font-size: 12px;
+        white-space: pre-wrap; word-break: break-word; }
+      .opresult.ok { background: color-mix(in srgb, var(--ok) 12%, transparent);
+        border: 1px solid color-mix(in srgb, var(--ok) 40%, transparent); }
+      .opresult.bad { background: color-mix(in srgb, var(--danger) 12%, transparent);
+        border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent); }
+      .opbatch { margin-top: 6px; font-size: 12px; }
+      .opbatch label { display: inline-block; margin-right: 10px; }
+      code.copiable { cursor: pointer; word-break: break-all; max-width: 22em;
+        display: inline-block; }
+      code.copiable:hover { border-color: var(--accent); color: var(--accent); }
+      code.copied { color: var(--ok); border-color: var(--ok); }
+      code.copyfail { color: var(--warn); border-color: var(--warn); }
+      /* 「群/成员标识」列的**宽度下限**（配合上面 `code.copiable` 的 break-all）。
+         ⚠️ 它必须是**列（td）**上的约束，不能只写在行内 <code> 上 —— 见上方注释。
+         用 `min-width`（下限）而不是 `width`（钉死）：宽屏时让它自然变宽、别去抢
+         别的列的宽度；窄屏/长文本挤压时兜住，保证 32 位 openid 折 **2~3 行**，
+         而不是被 break-all 挤成每行一两个字。
+         11em ≈ 每行 11 个字符 ⇒ 32 位标识 3 行；与「原始记录」页实测到的
+         群标识列（约 130px / 2 行）同一量级 —— 用户点名要参照的就是那一页。 */
+      td.refcell { min-width: 11em; }
+      /* ── 违规记录表：列宽预算 + 溢出策略（2026-10-23，v0.68.3）─────────────
+         用户报：「命中内容黑名单名字会太长，导致后方内容挤出表格。尤其是会把原文
+         位置挤占，导致下方大量原文跨多行显示……建议优先保障原文列和说明列的显示。」
+
+         根因（三条叠加，缺一条都复现不出来）：
+         1. 「类型」列没有任何宽度约束，而 ``category`` 的值是
+            ``命中词表「<完整表名>」`` / ``图片黑名单「A、B」`` ——
+            表名可以很长，``core/models.py`` 又允许到 64 字符；
+         2. 这张表 8 列、走**自动布局**（只有全局 ``table{width:100%}``）⇒
+            浏览器按"谁内容宽给谁宽"分配，64 字的类型列直接把宽度抢走；
+         3. 「原文」列带 ``word-break``（见上方 ``td.excerpt``），是**唯一能退让**
+            的列 ⇒ 被压到几十像素、折十几行 ⇒ 整行被它撑高。
+
+         修法：**只给这张表**上固定布局 + ``<colgroup>`` 显式列宽（宽度只在
+         ``app.js`` 的 ``VIO_COLS`` 定义一次，这里不再写第二份数字），
+         并让除「原文」「群」以外的列**永不换行**（nowrap + ellipsis）——
+         永不换行 ⇒ 永远不会把行撑高。完整值走 ``title`` 与「点行展开」。
+
+         ⚠️ 全局 ``table`` / ``td`` 样式**一行不动**：原始记录、群成员、数据清理、
+         操作台等页都在用它们，动全局就是另一场事故。 */
+      .viotable-wrap { overflow-x: auto; }
+      .viotable { table-layout: fixed; min-width: 960px; }
+      .viotable td { overflow-wrap: anywhere; }
+      /*: 永不换行的 6 列（时间 / 发送者 / 严重度 / 类型 / 命中规则 / 说明）。
+         它们一旦换行就会把整行撑高，而这几列对"一眼扫过"的价值最低 ——
+         完整内容仍然拿得到（title 悬浮 + 点行展开）。 */
+      .viotable td.vio-nw { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      /*: 「命中规则」格里有 `<code>`。``code`` 默认是 inline，但本项目给
+         ``code.copiable`` 设过 ``display:inline-block``；inline-block 的溢出
+         **不受 td 的 text-overflow 管**，省略号会失效。这里统一退回 inline。 */
+      .viotable td.vio-nw code { display: inline; }
+      /*: 「原文」列本来有 ``max-width:420px``（见上方 ``td.excerpt``）。
+         固定布局下列宽由 ``<colgroup>`` 决定，再留一个上限就是"两处各定一次宽度"
+         —— 必须在本表内复位。 */
+      .viotable td.excerpt { max-width: none; }
+      /*: 可展开的行。开关挂在**整行**上而不是格内按钮：``overflow:hidden``
+         会把格内按钮一起裁掉（点不到），而且 6 个省略列各给一个按钮
+         会让每行多出 6 个 tab 停点。 */
+      .viotable tbody tr.vio-row { cursor: pointer; }
+      .viotable tbody tr.vio-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+      .viotable tr.vio-detail > td { background: color-mix(in srgb, var(--accent) 5%, transparent); }
+      .tag { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px;
+        border: 1px solid var(--border); color: var(--muted); }
+      .tag-ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
+      .tag-warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
+      .tag-danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, transparent); }
+      .muted { color: var(--muted); }
+      .empty { padding: 28px; text-align: center; color: var(--muted); }
+      /* 「内容黑名单」的页内分段（文字 / 图片）—— 2026-10-22 两个老标签合并后
+         用它切换。做成**按钮**（可点、带 aria-selected），不是装饰性标签。 */
+      .subtabs { display: flex; gap: 6px; margin: 2px 0 14px; }
+      .subtab { padding: 5px 14px; border-radius: 999px; font-size: 12px;
+        border: 1px solid var(--border); background: var(--panel);
+        color: var(--muted); cursor: pointer; }
+      .subtab[aria-selected="true"] { background: var(--accent);
+        border-color: var(--accent); color: #fff; }
+      .subview[hidden] { display: none; }
+      /* 「强制执行」下面的动作勾选：缩进成小点，体现层级 ——
+         用户 2026-10-22：「强制执行后面的动作分小点打勾」。 */
+      .configform .subeffects { margin-left: 18px; }
+      .configform .subeffects label { font-size: 12px; }
+      .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+      input, select { background: var(--panel); color: var(--fg); border: 1px solid var(--border);
+        border-radius: 8px; padding: 6px 10px; font-size: 13px; }
+      .hint { font-size: 12px; color: var(--muted); margin: 4px 0 12px; }
+      /* 群配置表单：每群一份配置，字段由后端给，这里只管长得好看 */
+      .configform { border-left: 3px solid var(--accent); padding: 10px 12px; margin: 6px 0;
+        background: color-mix(in srgb, var(--accent) 5%, transparent); border-radius: 0 8px 8px 0; }
+      .configform .fieldline { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 8px; }
+      .configform .fieldlabel { flex: 0 0 220px; font-size: 13px; color: var(--muted); padding-top: 6px; }
+      .configform input[type="text"], .configform input[type="number"], .configform select,
+      .configform textarea { flex: 1 1 auto; min-width: 0; font-family: inherit; }
+      .configform textarea { background: var(--panel); color: var(--fg); border: 1px solid var(--border);
+        border-radius: 8px; padding: 6px 10px; font-size: 13px; resize: vertical; }
+      .configform input[type="checkbox"] { margin-top: 8px; }
+      /* 生成结果 / 需要用户动手的提示：必须显眼，否则用户会问"码在哪" */
+      .callout { border: 1px solid var(--accent); border-radius: 9px; padding: 12px;
+        background: color-mix(in srgb, var(--accent) 8%, transparent); margin-bottom: 12px; }
+      .codebox { font-family: ui-monospace, Consolas, monospace; font-size: 15px; letter-spacing: .5px;
+        padding: 10px 12px; border: 1px dashed var(--accent); border-radius: 8px; display: inline-block;
+        background: var(--panel); user-select: all; }
+      .spin { color: var(--muted); font-size: 13px; }
+      /* 测试面板：把送给模型的原文**原样**摊开（等宽、可滚动、不截断） */
+      .codeblock { font-family: ui-monospace, Consolas, monospace; font-size: 12px;
+        line-height: 1.5; white-space: pre-wrap; word-break: break-word;
+        background: var(--bg); color: var(--fg); border: 1px solid var(--border);
+        border-radius: 8px; padding: 10px 12px; max-height: 340px; overflow: auto;
+        margin: 4px 0 12px; user-select: text; }
+      /* ── 设置页：一块主题 + 跟在后面的「高级」按钮 ─────────────── */
+      .theme { border: 1px solid var(--border); border-radius: 9px; padding: 12px;
+        margin-bottom: 12px; background: var(--bg); }
+      .theme > h3 { margin: 0 0 4px; font-size: 14px; }
+      .theme-heading { display:flex; align-items:center; gap:6px; margin-bottom:4px; }
+      .theme-heading h3 { margin:0; font-size:14px; }
+      .theme .themebar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+        margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border); }
+      .field { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 10px; }
+      .field .flabel { flex: 0 0 260px; font-size: 13px; padding-top: 6px; }
+      .field .flabel .fdesc { display: block; color: var(--muted); font-size: 11px;
+        line-height: 1.5; margin-top: 2px; }
+      /* 第二行小字（hint）用更淡的颜色，与第一行（description）区分开 ——
+         两行都是小字副标题，大字只有后端给的 label（短标题）。 */
+      .field .flabel .fdesc.fhint { color: color-mix(in srgb, var(--muted) 72%, transparent); }
+      /* 主题级说明：跨字段的规则（复读去重三阶段等）集中写在块顶一行小字。 */
+      .theme-note { margin: 2px 0 10px; font-size: 12px; color: var(--muted); }
+      .field input[type="text"], .field input[type="password"], .field input[type="number"],
+      .field select, .field textarea { flex: 1 1 auto; min-width: 0; font-family: inherit; }
+      .field textarea { background: var(--panel); color: var(--fg); border: 1px solid var(--border);
+        border-radius: 8px; padding: 6px 10px; font-size: 13px; resize: vertical; }
+      /* 多选：勾选框成组，一眼看得出是"勾"而不是"填英文" */
+      .checks { display: flex; gap: 14px; flex-wrap: wrap; padding-top: 5px; }
+      .checks label { display: inline-flex; gap: 6px; align-items: center; font-size: 13px;
+        cursor: pointer; }
+      /* 有序模型链（判定模型的降级顺序）：每行「序号 + 下拉 + 上移/下移/移除」。
+         序号是给"顺序即优先级"一个看得见的落点 —— 没有它，用户无法确认
+         自己排的次序真的被记住了。 */
+      .chain { display: flex; flex-direction: column; gap: 6px; flex: 1 1 auto; min-width: 0; }
+      .chain .chainrows { display: flex; flex-direction: column; gap: 6px; }
+      .chain .chainrow { display: flex; gap: 6px; align-items: center; }
+      .chain .chainno { flex: 0 0 20px; font-size: 12px; color: var(--muted);
+        text-align: right; }
+      .chain select { flex: 1 1 auto; min-width: 0; }
+      .chain .chainempty { font-size: 12px; color: var(--muted); }
+      .chain .btn { flex: 0 0 auto; }
+      .chain .btn[disabled] { opacity: .4; cursor: not-allowed; }
+      .advbox { margin-top: 4px; padding: 10px 12px; border-radius: 8px;
+        background: color-mix(in srgb, var(--accent) 5%, transparent);
+        border-left: 3px solid var(--accent); }
+      .advbox h4 { margin: 8px 0 8px; font-size: 12px; color: var(--muted);
+        text-transform: none; letter-spacing: 0; }
+      .advbox h4:first-child { margin-top: 0; }
+      .uploadbox { border: 1px dashed var(--border); border-radius: 9px; padding: 12px;
+        margin-bottom: 12px; }
+      /* 原始记录详情：正文可能很长，给一个更高的滚动区，别让人一直滚页面 */
+      .codeblock.tall { max-height: 560px; }
+      /* 敏感数据横幅：这一页会把群聊原文摊开，必须一眼看到 */
+      /* 能力边界说明：这条是"做不到什么"，与危险提示区分开（用强调色） */
+      .limitbar { margin-bottom: 12px; padding: 10px 12px; border-radius: 8px; font-size: 12px;
+        line-height: 1.7;
+        background: color-mix(in srgb, var(--accent) 9%, transparent);
+        border: 1px solid color-mix(in srgb, var(--accent) 38%, transparent); }
+      /* 成员列表：勾选列窄、操作列窄，中间给昵称让位 */
+      .memberrow td:first-child { width: 34px; }
+      .savedot { color: var(--ok); font-weight: 700; }
+      /* 数据清理：危险操作按风险上色，低/中/高一眼分得开 */
+      .dangerbox { border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
+        border-radius: 9px; padding: 12px; margin-bottom: 10px;
+        background: color-mix(in srgb, var(--danger) 6%, transparent); }
+      .dangerbox .dtitle { display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+        margin-bottom: 6px; }
+      .dangerbox .dtitle b { font-size: 14px; }
+      .dangerbox .dcount { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+      .privacybar { margin-bottom: 12px; padding: 9px 12px; border-radius: 8px; font-size: 12px;
+        background: color-mix(in srgb, var(--danger) 10%, transparent);
+        border: 1px solid color-mix(in srgb, var(--danger) 38%, transparent); }
+      /* 「原始记录」页的摘要列（2026-10-09）：让用户**一眼看到这条说了什么**，
+         不必逐条点开。保留换行（群聊里换行是内容的一部分），但给一个宽度上限，
+         免得一条长引用把后面的列挤出屏幕。 */
+      td.excerpt { max-width: 420px; white-space: pre-wrap; word-break: break-word; }
+      td.excerpt .noline { color: var(--muted); }
+      /* 类型列：主标签 + 副标签（如「引用」）不换行，扫一眼就能分类 */
+      td.kind { white-space: nowrap; }
+      /* 长度列：等宽数字，方便竖着比大小 */
+      td.sizes { white-space: nowrap; font-variant-numeric: tabular-nums; }
+      /* 字段级警示（后端算好的 `warning`）：与错误提示同一套颜色，
+         放在控件**下方**一整行 —— 不能让"开了却什么都不做"藏在标签旁。 */
+      .fwarn { flex-basis: 100%; margin-top: 2px; font-size: 12px; line-height: 1.5;
+        color: var(--danger); }
+      /* 数字项的「可填范围 / 默认值 / 为什么有这个上限」（v0.67.2）。
+         `min`/`max` 属性不给人看（不在 <form> 里），所以范围必须**写成文字**。
+         用中性色，别和红色警示抢目光。 */
+      .frange { flex-basis: 100%; margin-top: 2px; font-size: 11px; line-height: 1.5;
+        color: var(--muted); font-variant-numeric: tabular-nums; }
+      /* 开闸确认弹窗（沙箱禁 confirm() ⇒ 用 DOM 自建模态框）。
+         只有"不可逆操作"才用它，不许套到所有保存上。 */
+      .modal-overlay { position: fixed; inset: 0; z-index: 50; padding: 16px;
+        display: flex; align-items: center; justify-content: center;
+        background: rgba(0, 0, 0, .45); }
+      .modal { width: 100%; max-width: 560px; padding: 16px 18px; border-radius: 10px;
+        background: var(--panel); color: var(--fg); border: 1px solid var(--border);
+        box-shadow: 0 10px 30px rgba(0, 0, 0, .25); }
+      .modal h3 { margin: 0 0 10px; font-size: 15px; }
+      .modal-line { margin: 6px 0; font-size: 13px; line-height: 1.6; }
+      /* 词表页：编辑表单里的多选块 / 导入文本区 */
+      .configform .checks { flex: 1 1 auto; padding-top: 4px; }
+      .configform .checks label { display: inline-flex; gap: 6px; align-items: center;
+        font-size: 13px; margin-right: 12px; }
+      .configform textarea.importText { width: 100%; min-height: 110px; }
+      .modal-line label { display: inline-flex; gap: 8px; align-items: center; }
+      /* 操作台结果的**明细**区（按 op_id 分派渲染，见 app.js 的 OP_EXTRAS）。
+         结果框自身是 `white-space: pre-wrap`，这里复位成 normal，
+         免得里面的表格单元格把换行/缩进当内容继承下去。 */
+      .opdetail { margin-top: 6px; white-space: normal; }
+      .opdetail table { font-size: 12px; }
+      /* 概览页顶部的「启动自检告警」块：必须一眼看到，故用警示色。
+         只读展示，不带任何"一键修复"。（0 条时前端**一个元素都不渲染**） */
+      .startupnotes { border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+        background: color-mix(in srgb, var(--danger) 9%, transparent); }
+      .startupnotes summary { cursor: pointer; font-weight: 600; }
+      .startupnotes li { margin: 4px 0; }
+      /* 总览：先看有效审核覆盖，再看待办和今日结果。非行动信息进入诊断折叠。 */
+      .overview-status { display:flex; align-items:center; justify-content:space-between; gap:16px;
+        border:1px solid var(--border); border-left:3px solid var(--muted); border-radius:10px;
+        background:var(--panel); padding:14px 16px; margin:12px 0; }
+      .overview-status-ok { border-left-color:var(--ok); }
+      .overview-status-attention { border-left-color:var(--warn); }
+      .overview-status-danger { border-left-color:var(--danger); }
+      .overview-status-unknown { border-left-color:var(--muted); }
+      .overview-status-main { display:flex; align-items:flex-start; gap:11px; min-width:0; }
+      .overview-status-mark { display:grid; place-items:center; flex:0 0 30px; height:30px;
+        border-radius:50%; background:color-mix(in srgb,var(--muted) 12%,transparent);
+        color:var(--muted); font-weight:700; }
+      .overview-status-ok .overview-status-mark { color:var(--ok); background:color-mix(in srgb,var(--ok) 12%,transparent); }
+      .overview-status-attention .overview-status-mark { color:var(--warn); background:color-mix(in srgb,var(--warn) 12%,transparent); }
+      .overview-status-danger .overview-status-mark { color:var(--danger); background:color-mix(in srgb,var(--danger) 12%,transparent); }
+      .overview-eyebrow { color:var(--muted); font-size:11px; }
+      .overview-status h2 { margin:0; font-size:15px; line-height:1.35; }
+      .overview-status p { margin:3px 0 0; color:var(--muted); font-size:12px; }
+      .overview-coverage { flex:0 0 auto; min-width:145px; border-left:1px solid var(--border); padding-left:16px; }
+      .overview-coverage strong { display:block; font-size:20px; line-height:1.2; font-variant-numeric:tabular-nums; }
+      .overview-coverage span { display:block; color:var(--muted); font-size:10px; margin-top:3px; }
+      .overview-mode-note { display:flex; flex-wrap:wrap; gap:5px 10px; align-items:baseline;
+        margin:0 0 12px; color:var(--muted); font-size:11px; }
+      .overview-mode-label { font-weight:650; color:var(--fg); }
+      .overview-panel { border:1px solid var(--border); border-radius:10px; background:var(--panel);
+        padding:14px 16px; margin:12px 0; }
+      .overview-section-head { display:flex; justify-content:space-between; align-items:flex-start;
+        gap:12px; margin-bottom:11px; }
+      .overview-section-head h3 { margin:0; font-size:14px; }
+      .overview-caption { font-size:11px; margin-top:2px; }
+      .overview-count { flex:0 0 auto; padding:3px 8px; color:var(--muted); background:var(--bg);
+        border:1px solid var(--border); border-radius:999px; font-size:10px; }
+      .overview-task-list { display:grid; gap:8px; }
+      .overview-task { display:flex; align-items:center; justify-content:space-between; gap:12px;
+        border:1px solid var(--border); border-left:3px solid var(--warn); border-radius:8px;
+        background:var(--bg); padding:9px 10px; }
+      .overview-task-sev-0 { border-left-color:var(--danger); }
+      .overview-task-sev-2 { border-left-color:var(--muted); }
+      .overview-task strong { display:block; font-size:12px; }
+      .overview-task .muted { margin-top:2px; font-size:11px; }
+      .btn-overview-link { flex:0 0 auto; white-space:nowrap; }
+      .overview-task-empty,.overview-empty { border:1px solid color-mix(in srgb,var(--ok) 24%,var(--border));
+        border-radius:8px; background:color-mix(in srgb,var(--ok) 6%,var(--panel));
+        color:var(--muted); padding:14px; text-align:center; font-size:12px; }
+      .overview-timezone { color:var(--muted); font-size:10px; text-align:right; }
+      .overview-metric-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); }
+      .overview-metric { min-width:0; border-left:1px solid var(--border); padding:0 14px; }
+      .overview-metric:first-child { border-left:0; padding-left:0; }
+      .overview-metric:last-child { padding-right:0; }
+      .overview-metric-label { color:var(--muted); font-size:11px; font-weight:600; }
+      .overview-metric-value { display:flex; align-items:baseline; gap:5px; margin-top:4px; }
+      .overview-metric-value strong { font-size:22px; line-height:1.2; font-variant-numeric:tabular-nums; }
+      .overview-metric-value span,.overview-metric-note { color:var(--muted); font-size:10px; }
+      .overview-metric-note { margin-top:4px; min-height:15px; }
+      .overview-incident-table { font-size:12px; }
+      .overview-incident-table th { font-size:10px; }
+      .overview-incident-time { white-space:nowrap; font-variant-numeric:tabular-nums; }
+      .overview-incident-group { font-weight:600; }
+      .overview-incident-reason { max-width:380px; white-space:pre-wrap; word-break:break-word; }
+      .overview-panel-foot { display:flex; justify-content:space-between; align-items:center;
+        gap:10px; border-top:1px solid var(--border); margin-top:5px; padding-top:9px; }
+      .overview-footnote { font-size:10px; }
+      .overview-diagnostics { border:1px solid var(--border); border-radius:9px; padding:10px 12px;
+        margin:12px 0; background:var(--panel); }
+      .overview-diagnostics summary { color:var(--muted); cursor:pointer; font-size:12px; font-weight:600; }
+      .overview-diagnostic-body { display:grid; gap:8px; padding-top:10px; font-size:11px; }
+      .overview-diagnostic-note { white-space:pre-wrap; }
+      .overview-alert-danger { border-color:color-mix(in srgb,var(--danger) 45%,transparent);
+        background:color-mix(in srgb,var(--danger) 8%,var(--panel)); }
+      .overview-alert-danger .muted { margin-top:3px; font-size:11px; }
+      .help-tip { position:relative; display:inline-flex; flex:0 0 auto; vertical-align:middle; margin-left:5px; }
+      .help-tip > summary { display:grid; place-items:center; list-style:none; cursor:pointer;
+        width:18px; height:18px; border:1px solid var(--border); border-radius:50%;
+        color:var(--muted); font-size:11px; font-weight:700; line-height:1; user-select:none; }
+      .help-tip > summary::-webkit-details-marker { display:none; }
+      .help-tip > summary:hover,.help-tip[open] > summary { color:var(--accent); border-color:var(--accent); }
+      .help-tip > summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+      .help-tip-body { position:absolute; z-index:40; top:calc(100% + 6px); left:0;
+        width:min(360px,78vw); padding:9px 11px; border:1px solid var(--border);
+        border-radius:8px; background:var(--panel); color:var(--fg); box-shadow:0 8px 24px #0002;
+        font-size:12px; font-weight:400; line-height:1.55; white-space:pre-wrap; }
+      .section-heading,.template-heading { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+      .section-heading h3 { margin:0; }
+      .template-heading { margin:4px 0 6px; }
+      .template-heading > details { flex:1 1 auto; min-width:0; }
+      .template-heading > .help-tip { align-self:flex-start; }
+      .configform .fieldlabel { display:flex; align-items:flex-start; gap:5px; }
+      .templatebox summary,.capabilities-details summary { cursor:pointer; color:var(--fg); font-weight:600; }
+      .capabilities-content { display:grid; gap:8px; padding-top:10px; }
+      .ops-page-heading { display:flex; align-items:center; gap:6px; margin:0 0 10px; }
+      .ops-page-heading h3 { margin:0; }
+      .ops-compact-details { margin:6px 0; }
+      .ops-compact-details > summary { cursor:pointer; color:var(--muted); font-size:12px; }
+      .ops-compact-body { padding-top:8px; }
+      .op-field-label { display:flex; align-items:center; gap:5px; margin:0 0 4px; }
+      .model-health-details { margin:8px 0; }
+      .model-health-details > summary { cursor:pointer; }
+      .model-health-summary { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+      /* Console shell. Keep the existing static HTML entry point and view IDs while
+         giving the navigation, page title and working area a consistent hierarchy. */
+      :root {
+        --bg: #f3f5f8; --panel: #fff; --border: #e1e6ed; --fg: #182230;
+        --muted: #596579; --accent: #315fce; --on-accent:#fff; --radius: 12px;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #111821; --panel: #18222e; --border: #2b3848; --fg: #e6edf5;
+          --muted: #a4b1c1; --accent: #8db2ff; --on-accent:#111821;
+        }
+      }
+      body { font-size: 14px; line-height: 1.55; }
+      .app { max-width: 1480px; padding: 20px 24px 28px; }
+      .topbar { min-height: 54px; margin-bottom: 16px; }
+      .brand h1 { font-size: 18px; letter-spacing: -.02em; }
+      .logo { width: 38px; height: 38px; border-radius: 11px; }
+      .console-layout { display:grid; grid-template-columns: 220px minmax(0,1fr); gap:18px; align-items:start; }
+      .tabs {
+        position:sticky; top:14px; display:flex; flex-direction:column; align-items:stretch;
+        gap:12px; padding:12px; border:1px solid var(--border); border-radius:var(--radius);
+        background:var(--panel);
+      }
+      .tab-group { display:grid; gap:3px; }
+      .tab-group-label { padding:3px 10px 4px; color:var(--muted); font-size:10px;
+        font-weight:700; letter-spacing:.08em; text-transform:uppercase; }
+      .tab { display:flex; align-items:center; min-height:38px; width:100%; padding:8px 10px;
+        border:1px solid transparent; border-radius:8px; color:var(--muted); text-align:left;
+        font-size:13px; transition:background-color .15s ease,color .15s ease,border-color .15s ease; }
+      .tab:hover { color:var(--fg); background:color-mix(in srgb,var(--accent) 7%,var(--panel)); }
+      .tab[aria-selected="true"] { border-color:color-mix(in srgb,var(--accent) 22%,transparent);
+        background:color-mix(in srgb,var(--accent) 11%,var(--panel)); color:var(--accent); font-weight:650; }
+      .tab:focus-visible,.btn:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible {
+        outline:2px solid var(--accent); outline-offset:2px; }
+      .views { min-width:0; border:0; border-radius:var(--radius);
+        padding:0; background:transparent; }
+      .page-heading { display:flex; align-items:flex-end; justify-content:space-between; gap:16px;
+        min-height:82px; margin-bottom:16px; padding:16px 0 13px; border-bottom:1px solid var(--border); }
+      .page-heading-copy { min-width:0; }
+      .page-help { flex:0 0 auto; }
+      .page-help .help-tip-body { left:auto; right:0; }
+      .page-heading h2 { margin:0; font-size:20px; line-height:1.25; letter-spacing:-.02em; }
+      .page-heading p { margin:4px 0 0; color:var(--muted); font-size:12px; }
+      .view { min-width:0; }
+      .member-profile-name { display:flex; align-items:center; gap:8px; min-height:32px; }
+      .member-avatar { width:32px; height:32px; flex:0 0 32px; border-radius:50%;
+        object-fit:cover; background:color-mix(in srgb,var(--accent) 10%,var(--panel)); }
+      .member-avatar-placeholder { display:inline-grid; place-items:center; width:32px; height:32px;
+        flex:0 0 32px; border-radius:50%; color:var(--accent);
+        background:color-mix(in srgb,var(--accent) 10%,var(--panel)); }
+      .member-avatar[hidden],.member-avatar-placeholder[hidden] { display:none; }
+      .member-profile-meta { display:block; margin-top:3px; font-size:11px; line-height:1.4; }
+      .member-role-cell { min-width:210px; }
+      .group-profile-card > div { margin-top:4px; overflow-wrap:anywhere; }
+      .table-scroll { overflow-x:auto; max-width:100%; }
+      .btn { min-height:36px; }
+      .btn-sm { min-height:32px; }
+      th,td { padding:8px 10px; }
+      .card,.opcard,.overview-panel { border-radius:10px; }
+      [hidden] { display:none !important; }
+      button,input,select,textarea { font-family:inherit; }
+      .btn { display:inline-flex; align-items:center; justify-content:center; gap:6px;
+        min-height:40px; padding:8px 14px; line-height:1.4; font-weight:550;
+        white-space:normal; text-align:center; }
+      .btn-sm { min-height:36px; padding:7px 12px; }
+      .btn:disabled { opacity:.48; border-style:solid; }
+      .btn-primary,.subtab[aria-selected="true"] { color:var(--on-accent); }
+      input:not([type="checkbox"]):not([type="radio"]),select,textarea {
+        min-height:40px; max-width:100%; line-height:1.5; }
+      textarea { background:var(--panel); color:var(--fg); border:1px solid var(--border);
+        border-radius:8px; padding:10px 12px; font-size:13px; resize:vertical; }
+      input[type="checkbox"],input[type="radio"] { width:18px; height:18px; flex:0 0 18px;
+        margin:0; accent-color:var(--accent); }
+      input::placeholder,textarea::placeholder { color:var(--muted); opacity:1; }
+      summary:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+      .help-tip { margin-left:0; }
+      .help-tip > summary { width:26px; height:26px; min-width:26px; font-size:12px; }
+      .page-heading { min-height:72px; margin:0 0 24px; padding:8px 0 18px; }
+      .page-heading h2 { font-size:23px; font-weight:650; }
+      .page-heading p { font-size:13px; margin-top:6px; }
+      .ui-panel { min-width:0; border:1px solid var(--border); border-radius:12px;
+        background:var(--panel); margin:0 0 20px; }
+      .ui-panel-header { position:relative; display:flex; align-items:center;
+        justify-content:space-between; flex-wrap:wrap; gap:12px; min-height:64px;
+        padding:16px 20px; border-bottom:1px solid var(--border); }
+      .ui-panel-title { margin:0; font-size:15px; line-height:1.5; font-weight:650; color:var(--fg); }
+      .ui-panel-body { padding:20px; min-width:0; }
+      .ui-panel-body > :first-child { margin-top:0; }
+      .ui-panel-body > :last-child { margin-bottom:0; }
+      .ui-panel.theme { padding:0; }
+      .ui-panel.dangerbox { padding:0; margin:0; background:var(--panel); border-color:var(--border); }
+      .ui-panel .theme-heading { margin:0; }
+      .ui-panel .configform { border:0; margin:0; background:transparent; border-radius:0; }
+      .ui-panel-body.configform { padding:20px; }
+      .ui-form-grid > h4 { margin:4px 0 0; font-size:13px; color:var(--muted); }
+      .ui-panel .advbox { padding:16px; margin-top:20px; border:1px solid var(--border); border-radius:8px; }
+      .ui-panel .hint { margin:0; }
+      .ui-panel .hint:empty,.ui-panel [role="status"]:empty { display:none; }
+      .ui-field input[type="checkbox"],.ui-field input[type="radio"] { align-self:flex-start; }
+      .ui-field:has(> input[type="checkbox"]) { flex-direction:row; align-items:center;
+        justify-content:space-between; align-self:end; min-height:64px; padding:12px 14px;
+        border:1px solid var(--border); border-radius:8px; }
+      .ui-field > input[type="checkbox"] { align-self:center; }
+      .ui-field .checks label,.ui-field .chainrow { min-height:40px; }
+      .ui-field .frange,.ui-field .fwarn { margin:0; }
+      .ui-field > .frange,.ui-field > .fwarn { width:100%; margin-left:0; flex:auto; white-space:normal; }
+      .ui-panel-body > .ui-panel-footer { margin:20px -20px -20px; }
+      .ui-panel-body > .ui-panel-footer ~ [role="status"]:not(:empty) { margin-top:20px; }
+      .ui-panel-footer { min-width:0; margin:0; padding:16px 20px;
+        border-top:1px solid var(--border); border-radius:0 0 12px 12px;
+        background:color-mix(in srgb,var(--bg) 55%,var(--panel)); }
+      .ui-panel-header .help-tip[open],.ui-field-label .help-tip[open] { position:static; }
+      .ui-panel-header .help-tip-body { top:calc(100% - 8px); left:16px; right:16px;
+        width:auto; max-width:600px; margin-left:auto; }
+      .ui-form-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:20px; min-width:0; }
+      .ui-field { display:flex; flex-direction:column; gap:8px; min-width:0; margin:0; }
+      .ui-field-label { position:relative; display:flex; align-items:center; gap:6px;
+        min-height:24px; font-size:13px; font-weight:550; }
+      .ui-field-label .help-tip-body { left:0; top:calc(100% + 4px); width:100%; max-width:520px; }
+      .ui-field > input:not([type="checkbox"]):not([type="radio"]),.ui-field > select,
+      .ui-field > textarea { display:block; width:100%; min-width:0; margin:0; }
+      .ui-field > textarea { min-height:112px; }
+      .ui-field-wide { grid-column:1 / -1; }
+      .ui-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-width:0; }
+      .ui-toolbar { display:flex; align-items:center; justify-content:space-between;
+        flex-wrap:wrap; gap:12px 20px; min-width:0; }
+      .ui-stack { display:grid; gap:20px; min-width:0; }
+      .ui-stack > .ui-panel,.ui-section-grid > .ui-panel { margin:0; }
+      .ui-section-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:20px; min-width:0; }
+      .view.ui-stack:not(.is-active) { display:none; }
+      .view.is-active.ui-stack { display:grid; }
+      .audit-pager { margin-top:12px; }
+      .ui-muted { color:var(--muted); font-size:12px; line-height:1.6; overflow-wrap:anywhere; }
+      .ui-status-strip { display:flex; align-items:center; flex-wrap:wrap; gap:12px 20px;
+        padding:12px 16px; font-size:12px; color:var(--muted); border:1px solid var(--border);
+        border-radius:8px; background:color-mix(in srgb,var(--bg) 70%,var(--panel)); }
+      .ui-status-strip strong { color:var(--fg); font-weight:650; }
+      .ui-check { display:inline-flex; align-items:center; gap:8px; min-height:36px;
+        font-size:13px; cursor:pointer; }
+      .ui-choice-list { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; min-width:0; }
+      .ui-choice-list > label { display:flex; align-items:center; gap:10px; min-height:44px;
+        padding:10px 12px; border:1px solid var(--border); border-radius:8px; font-size:13px;
+        cursor:pointer; overflow-wrap:anywhere; }
+      .ui-choice-list > label:has(input:checked) { border-color:var(--accent);
+        background:color-mix(in srgb,var(--accent) 7%,var(--panel)); }
+      .blacklist-editor-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:20px; }
+      .ui-disclosure { min-width:0; border:1px solid var(--border); border-radius:10px; background:var(--panel); }
+      .ui-disclosure > summary { padding:14px 18px; font-size:13px; font-weight:550; cursor:pointer; }
+      .ui-disclosure-body { border-top:1px solid var(--border); padding:16px 18px; min-width:0; }
+      .ui-disclosure-body > :first-child { margin-top:0; }
+      .ui-disclosure-body > :last-child { margin-bottom:0; }
+      .ui-more { position:relative; }
+      .ui-more > summary { list-style:none; }
+      .ui-more > summary::-webkit-details-marker { display:none; }
+      .ui-more-body { position:absolute; z-index:30; right:0; top:calc(100% + 8px);
+        width:min(300px,calc(100vw - 64px)); padding:16px; border:1px solid var(--border);
+        border-radius:10px; background:var(--panel); box-shadow:0 10px 28px #0002; }
+      .ui-more-body > p { margin:0 0 12px; }
+      .ui-panel .table-scroll { max-width:100%; min-width:0; }
+      .ui-panel table th { padding:11px 16px; background:color-mix(in srgb,var(--bg) 65%,var(--panel)); }
+      .ui-panel table td { padding:14px 16px; }
+      .ui-panel .empty { padding:40px 20px; }
+      .member-filter-grid { grid-template-columns:minmax(0,1.3fr) minmax(0,1.1fr) minmax(140px,.6fr); }
+      .member-quick-filters { margin-top:18px; padding-top:16px; border-top:1px solid var(--border); }
+      .member-quick-filters .btn { min-height:32px; padding:5px 12px; }
+      .member-summary { border:0; padding:0; background:transparent; }
+      .member-directory .ui-panel-body { padding:0; }
+      .member-bulk-toolbar { padding:14px 20px; }
+      .member-profile-meta { font-size:11px; margin-top:5px; }
+      .member-profile-name { min-width:0; }
+      .member-profile-name > span:last-child { min-width:0; overflow-wrap:anywhere; }
+      .member-directory .member-role-cell { min-width:180px; }
+      .member-directory td:nth-child(5),.member-directory td:nth-child(6),
+      .member-directory td:nth-child(7) { white-space:nowrap; }
+      .command-filters { grid-template-columns:minmax(0,1fr) minmax(160px,.35fr); }
+      .command-list { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
+      .command-item { min-width:0; align-self:start; padding:18px; border:1px solid var(--border); border-radius:10px; }
+      .command-heading { align-items:flex-start; gap:10px; }
+      .command-heading h4 { margin:0; min-width:0; font-size:14px; }
+      .command-heading h4 code { padding:0; border:0; background:transparent; color:var(--fg);
+        font:inherit; font-weight:650; overflow-wrap:anywhere; }
+      .command-description { margin:9px 0 0; font-size:13px; line-height:1.7; color:var(--muted); }
+      .command-usage { border:0; border-top:1px solid var(--border); margin:16px -18px -18px;
+        border-radius:0 0 10px 10px; background:transparent; }
+      .command-usage > summary { padding:11px 18px; font-size:12px; color:var(--accent); }
+      .command-detail { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; }
+      .command-example { display:flex; align-items:flex-start; gap:12px; margin-top:10px; }
+      .command-example code { min-width:0; flex:1; padding:8px 10px; overflow-wrap:anywhere; }
+      .command-example .btn { flex:0 0 auto; }
+      .opcard.ui-panel { padding:0; margin:0; min-width:0; }
+      .ops-card-grid { align-items:start; }
+      .selftest-call { border:1px solid var(--border); border-radius:10px; min-width:0; }
+      .selftest-call > summary { cursor:pointer; padding:14px 18px; font-size:13px; }
+      .selftest-call > div { min-width:0; padding:0 18px 18px; }
+      .selftest-call .codeblock { max-width:100%; }
+      @media (max-width:1100px) {
+        .ops-card-grid,.command-list { grid-template-columns:minmax(0,1fr); }
+        .member-filter-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+        .member-filter-grid > :first-child { grid-column:1 / -1; }
+      }
+      @media (max-width:850px) {
+        .app { padding:14px; }
+        .console-layout { grid-template-columns:180px minmax(0,1fr); gap:12px; }
+        .tabs { padding:9px; }
+        .views { padding:0; }
+      }
+      @media (max-width:700px) {
+        .app { padding:10px; }
+        .topbar { margin-bottom:10px; }
+        .console-layout { display:flex; flex-direction:column; gap:10px; }
+        .tabs { position:static; flex-direction:row; align-items:stretch; gap:4px;
+          width:100%; min-width:0; max-width:100%; flex-wrap:nowrap;
+          overflow-x:auto; padding:5px; border-radius:10px; scrollbar-width:thin; }
+        .tab-group { display:contents; }
+        .tab-group-label { display:none; }
+        .tab { flex:0 0 auto; width:auto; min-height:36px; padding:7px 10px; }
+        .views { width:100%; padding:0; }
+        #view-members .row > select { min-width:0; max-width:100%; }
+        #view-members .table-scroll > table { min-width:860px; }
+        #view-members .member-profile-cell { min-width:200px; }
+        #view-members .table-scroll td:nth-child(3) { min-width:140px; }
+        .page-heading { min-height:68px; padding:13px 0 11px; margin-bottom:12px; }
+        .page-heading h2 { font-size:18px; }
+        .ui-form-grid,.ui-section-grid,.member-filter-grid,.command-filters,
+        .ui-choice-list,.blacklist-editor-grid { grid-template-columns:minmax(0,1fr); }
+        .ui-panel-header { padding:14px 16px; min-height:56px; }
+        .ui-panel-body { padding:16px; }
+        .ui-panel-body.configform { padding:16px; }
+        .ui-panel-body > .ui-panel-footer { margin:16px -16px -16px; }
+        .ui-panel-footer { padding:14px 16px; }
+        .ui-panel-footer .btn { min-height:42px; }
+        .member-bulk-toolbar { padding:12px 16px; align-items:flex-start; }
+        .member-bulk-toolbar > .ui-actions { width:100%; }
+        .member-bulk-toolbar > .ui-actions + .ui-actions { padding-top:12px; border-top:1px solid var(--border); }
+        .member-bulk-toolbar .ui-more[open] { width:100%; }
+        .member-bulk-toolbar .ui-more-body { position:static; width:100%; margin-top:10px; box-shadow:none; }
+        .command-example { align-items:stretch; flex-direction:column; }
+        .command-example .btn { align-self:flex-start; }
+        .overview-status { align-items:flex-start; flex-direction:column; }
+        .overview-coverage { width:100%; border-left:0; border-top:1px solid var(--border);
+          padding:9px 0 0; min-width:0; }
+        .overview-metric-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px 0; }
+        .overview-metric { padding:0 10px; }
+        .overview-metric:nth-child(odd) { border-left:0; padding-left:0; }
+        .overview-metric:nth-child(even) { border-left:1px solid var(--border); }
+        .overview-task { align-items:flex-start; flex-direction:column; }
+        .overview-panel-foot { align-items:flex-start; flex-direction:column; }
+        .overview-incident-table th,.overview-incident-table td { padding:6px 5px; }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <div class="brand">
+          <span class="logo" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
+                 stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6l7-3z" /><path d="M9.2 12.2l2 2 3.6-3.8" />
+            </svg>
+          </span>
+          <div>
+            <h1>N-Guard <span id="verBadge" class="tag" title="插件版本">—</span></h1>
+            <p>群聊安全守卫 · 控制台</p>
+          </div>
+        </div>
+        <button id="refreshAll" class="btn btn-sm" type="button" title="刷新当前页面" aria-label="刷新当前页面">刷新</button>
+      </header>
+
+      <div id="globalBanner" class="banner" hidden></div>
+
+      <!-- 标签页：避免 AstrBot 默认那种"一长列从上往下滑" -->
+      <div class="console-layout">
+       <nav class="tabs" id="tabs" role="tablist" aria-label="视图切换">
+        <div class="tab-group">
+          <span class="tab-group-label">工作区</span>
+          <button class="tab" id="tab-overview" type="button" role="tab" aria-controls="view-overview" aria-selected="true" data-view="overview">总览</button>
+          <button class="tab" id="tab-groups" type="button" role="tab" aria-controls="view-groups" aria-selected="false" data-view="groups">群与绑定</button>
+          <button class="tab" id="tab-ops" type="button" role="tab" aria-controls="view-ops" aria-selected="false" data-view="ops">操作台</button>
+        </div>
+        <div class="tab-group">
+          <span class="tab-group-label">记录</span>
+          <button class="tab" id="tab-violations" type="button" role="tab" aria-controls="view-violations" aria-selected="false" data-view="violations">违规记录</button>
+          <button class="tab" id="tab-raw" type="button" role="tab" aria-controls="view-raw" aria-selected="false" data-view="raw">原始记录</button>
+          <button class="tab" id="tab-evidence" type="button" role="tab" aria-controls="view-evidence" aria-selected="false" data-view="evidence">动作证据</button>
+        </div>
+        <div class="tab-group">
+          <span class="tab-group-label">审核与管理</span>
+          <button class="tab" id="tab-blacklist" type="button" role="tab" aria-controls="view-blacklist" aria-selected="false" data-view="blacklist">内容黑名单</button>
+          <button class="tab" id="tab-members" type="button" role="tab" aria-controls="view-members" aria-selected="false" data-view="members">群成员</button>
+          <button class="tab" id="tab-commands" type="button" role="tab" aria-controls="view-commands" aria-selected="false" data-view="commands">群内命令</button>
+        </div>
+        <div class="tab-group">
+          <span class="tab-group-label">系统</span>
+          <button class="tab" id="tab-settings" type="button" role="tab" aria-controls="view-settings" aria-selected="false" data-view="settings">设置</button>
+          <button class="tab" id="tab-notify" type="button" role="tab" aria-controls="view-notify" aria-selected="false" data-view="notify">邮件通知</button>
+          <button class="tab" id="tab-selftest" type="button" role="tab" aria-controls="view-selftest" aria-selected="false" data-view="selftest">测试</button>
+          <button class="tab" id="tab-purge" type="button" role="tab" aria-controls="view-purge" aria-selected="false" data-view="purge">数据清理</button>
+        </div>
+       </nav>
+
+      <main class="views">
+        <header class="page-heading" id="pageHeading" aria-live="polite">
+          <div class="page-heading-copy"><h2 id="pageTitle">总览</h2><p id="pageDescription">运行状态与待处理事项</p></div>
+          <div class="page-help" id="pageHelp"></div>
+        </header>
+        <section class="view is-active" id="view-overview" role="tabpanel"><div class="spin">加载中…</div></section>
+        <section class="view" id="view-groups" role="tabpanel"></section>
+        <section class="view" id="view-violations" role="tabpanel"></section>
+        <section class="view" id="view-raw" role="tabpanel"></section>
+        <section class="view" id="view-evidence" role="tabpanel"></section>
+        <!-- 「内容黑名单」：文字与图片是同一类功能（都是"命中什么 → 怎么处置"），
+             所以合成一个标签，页内用分段切换。
+             ⚠️ 子面板的 id **保持 `view-words` / `view-images` 不变**：
+             一是老探针/老书签按 id 找页面；二是它们的渲染器还是原来那两个。
+             子面板用 `.subview` 而不是 `.view` —— 否则会被 `activate()` 的
+             "非当前视图统统隐藏" 按 id 判掉，永远显示不出来。 -->
+        <section class="view" id="view-blacklist" role="tabpanel">
+          <div class="subview" id="view-words"></div>
+          <div class="subview" id="view-images"></div>
+        </section>
+        <section class="view" id="view-members" role="tabpanel"></section>
+        <section class="view" id="view-commands" role="tabpanel"></section>
+        <section class="view" id="view-settings" role="tabpanel"></section>
+        <section class="view" id="view-notify" role="tabpanel"></section>
+        <section class="view" id="view-selftest" role="tabpanel"></section>
+        <section class="view" id="view-purge" role="tabpanel"></section>
+        <section class="view" id="view-ops" role="tabpanel"></section>
+      </main>
+      </div>
+    </div>
+    <!-- ⚠️ `?v=` **必须跟随版本号**（`core/version.py` 的 `__version__`）。
+         为什么：AstrBot 的插件页面是静态文件，浏览器会按 URL 缓存 `app.js`。
+         没有这个查询串时，**插件升级后用户可能仍在用缓存里的旧前端** ——
+         于是"后端改了、界面没改"，用户看到的是老按钮、老字段、老文案，
+         报上来的现象与后端代码完全对不上（2026-10-05 就栽在这里：
+         v0.45.0 新增了「引用回复」按钮，而用户仍用旧 JS，只能手填那个
+         **不产生引用效果**的字段，于是"改了还是没引用"）。
+
+         这条约定由 `_phash_lab/static_check.py` 的检查 F 守着 ——
+         忘了同步会让检查变红，不依赖"记得改"。 -->
+    <script src="./app.js?v=0.78.1"></script>
+  </body>
+</html>

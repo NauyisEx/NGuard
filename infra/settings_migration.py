@@ -1,0 +1,172 @@
+"""一次性配置迁移：把**仍是旧默认值**的存量配置抬到新默认。
+
+为什么必须有这一步（用户 2026-10-07 拍板选它）
+----------------------------------------------
+用户要求「首先调高消息审核字数上限」，于是我们把 schema 默认从 2000 抬到 4000、
+审计总长从 4000 抬到 8000。但**改 schema 默认对已部署实例无效**：
+
+``features/services_feature.py::_load_plugin_settings`` 的合并是
+``merged = {**settings.as_dict(), **saved}`` —— ``plugin_settings`` 表里的
+**存量值盖过** AstrBot 配置页与 schema 默认。老库里存着 ``= 2000`` / ``= 4000``，
+所以升级后**实际生效的仍是 2000**。
+
+这正是"配置看着生效、实际没有"—— 本项目最忌讳的假象。**只抬默认值不够，
+必须把存量行也抬上去。**
+
+三条硬性语义（缺一不可）
+------------------------
+1. **只抬"仍等于旧默认"的行** —— 用户手动设过 3000 / 1500 等自定义值的，
+   **原样不动**。替用户顺手改配置是越界。
+2. **没存过该键 ⇒ 不创建行、不动** —— 那种情况走 schema 新默认即可（本来就生效），
+   凭空造一行反而会让"用户没设过"变成"用户设成了新默认"，丢失信息。
+3. **标记的含义是"旧默认值已被抬过"，只在真的抬过时才写** —— 否则用户**故意**把值
+   设回 2000 时下次重启又被抬回去，就成了"改不回去的配置"。
+   ⚠️ 注意**不是**"跑过一次就写"：``store`` 初始化先于"把配置写进库"，全新安装时
+   第一次跑**无键可抬**；若此处写了标记，之后才存进来的旧值会被**永久锁死**在旧默认
+   （2026-10-07 端到端测出的真实缺陷）。标记写在既有的 ``kv`` 表里。
+
+为什么单独一个文件
+------------------
+``infra/storage.py`` 已 709 行（本就超 400 预算），按项目纪律「逻辑膨胀要拆文件，
+不抬预算」把迁移逻辑放这里；``storage.py`` 里只留"调用 + 一行注释"。
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from typing import Any
+
+from core.log import get_logger
+
+_log = get_logger()
+
+__all__ = ["DEFAULT_BUMPS", "SETTINGS_MIGRATION_KEY", "migrate_settings_defaults"]
+
+#: 一次性迁移的标记键（写在 ``kv`` 表）。含义："**旧默认值已经被抬过了**"，
+#: 于是此后再遇到"值等于旧默认"也**不再动它**（用户改得回去）。
+#: ⚠️ **只在真的抬过时才写**（无键可抬 / 值非旧默认时都不写）——
+#: 否则全新安装的"先初始化、后存值"路径会被永久锁死在旧默认。
+#: 名字带日期，便于日后排查"这条配置是哪次迁移留下的"。
+SETTINGS_MIGRATION_KEY = "settings_defaults_bumped_2026_10"
+
+#: ``(配置键, 旧默认, 新默认)``。**只在"值仍等于旧默认"时才抬** —— 用户改过的不动。
+#: 与 ``core/validator.py::Limits.max_text_chars`` / ``core/policy.py::collect_max_audit_chars``
+#: 的新默认保持一致（那两处是"新装/未存过"时的兜底，本表是"存量行"的补救）。
+DEFAULT_BUMPS: tuple[tuple[str, Any, Any], ...] = (
+    ("advanced.limits_max_text_chars", 2000, 4000),
+    ("advanced.collect_max_audit_chars", 4000, 8000),
+)
+
+
+def _as_int(value: Any) -> int | None:
+    """把库里的值规整成 int；不是整数返回 ``None``。
+
+    为什么不用 ``== 旧默认`` 直接比：库里是 ``json.dumps`` 存的，正常写的是 ``2000``；
+    但手改过库、或历史版本可能写成字符串 ``"2000"``。这里容忍数字字符串，
+    但**绝不**把 ``None`` / ``"abc"`` 之类当成旧默认（那会误改用户的自定义值）。
+    """
+    if isinstance(value, bool):  # bool 是 int 子类，必须显式排除
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError:
+            return None
+    if isinstance(value, float) and float(value).is_integer():
+        return int(value)
+    return None
+
+
+def _marker_exists(conn: sqlite3.Connection) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM kv WHERE key = ?", (SETTINGS_MIGRATION_KEY,)
+    ).fetchone()
+    return row is not None
+
+
+def _write_marker(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        "INSERT INTO kv (key, value) VALUES (?, '1')"
+        " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (SETTINGS_MIGRATION_KEY,),
+    )
+
+
+def migrate_settings_defaults(conn: sqlite3.Connection) -> list[str]:
+    """把存量配置里**仍是旧默认**的值抬到新默认。返回**实际被抬高的键**。
+
+    ``kv`` 里的标记语义是"**我们已经把旧默认值抬过了**"，**不是**"我们跑过一次"。
+    因此标记只在 ``bumped`` 非空时写 —— 见下方"为什么不能在无键可抬时写标记"。
+
+    只改**值**、不建表 / 不加列 —— 因此调用点放在 ``_migrate`` 里（那里
+    ``CREATE TABLE`` 已跑完，``plugin_settings`` / ``kv`` 两表必定存在）。
+
+    为什么"无键可抬"时**不能**写标记（2026-10-07 端到端测出的真实缺陷）
+    ------------------------------------------------------------------
+    装配顺序是 ``on_startup("store")``（含 ``_migrate``）**先于**
+    ``on_startup("plugin_settings")``（把配置写进库）。**全新安装**时：
+
+    1. 空库 → ``initialize()`` → 此刻目标键**还不存在**；
+    2. 之后 ``_load_plugin_settings`` 才把值存进去（可能是 AstrBot 配置页
+       遗留的旧默认 2000 / 4000）；
+    3. 下次 ``initialize()`` —— 若第 1 步已写标记，这里会跳过 ⇒
+       **值永远停在 2000 / 4000**，"配置看着生效、实际没有"再次发生。
+
+    所以"无键可抬"时必须**留待将来**（键存在且等于旧默认的那次启动）去处理。
+    代价可忽略：无键时只是多两次 ``SELECT``。
+
+    ⚠️ 已知边界（如实标注）：若用户把一个**自定义**值恰好改回旧默认
+    （例如 3000 → 2000），而此前**从未发生过**抬升（无标记），则那次改回会在
+    下次启动被抬到新默认。这是"无法区分『遗留旧默认』与『用户主动设成旧默认值』"
+    的固有代价；一旦发生过一次抬升（写了标记），此后的改回都不再受影响。
+    """
+    if _marker_exists(conn):
+        # 已经抬过 —— 静默返回（**不刷日志**：这是每次启动的正常路径）。
+        # 也意味着"用户事后故意设回旧默认"不会再被覆盖（那是他的选择）。
+        return []
+
+    bumped: list[str] = []
+    for key, old_default, new_default in DEFAULT_BUMPS:
+        row = conn.execute(
+            "SELECT value FROM plugin_settings WHERE key = ?", (key,)
+        ).fetchone()
+        if row is None:
+            # 语义②：没存过 ⇒ 不建行、不动。走 schema 新默认即可，
+            # 且**不写标记**（见上方"为什么无键可抬时不能写标记"）。
+            continue
+        try:
+            stored = json.loads(row[0])
+        except Exception:
+            # 手改过库 / 非 JSON —— 跳过并留痕，绝不静默、也绝不改写用户的值。
+            _log.warning(
+                "[N-Guard] 配置迁移：键 %s 的值不是合法 JSON，已跳过（未改动）", key
+            )
+            continue
+        if _as_int(stored) != old_default:
+            # 语义①：用户设过自定义值（或已是新默认）⇒ 原样不动、也不写标记。
+            continue
+        conn.execute(
+            "UPDATE plugin_settings SET value = ?, updated_at = updated_at WHERE key = ?",
+            (json.dumps(new_default, ensure_ascii=False), key),
+        )
+        bumped.append(key)
+
+    if bumped:
+        # 标记**只在真的抬过时才写**：它的含义是"旧默认值已被抬过"，
+        # 这正是"用户改回旧默认后不再被覆盖"（改得回去）的保证。
+        _write_marker(conn)
+        # 语义③的可视性要求：**逐条**写明"哪个键、从多少抬到多少、为什么"，
+        # 且开头点明"这是插件自己干的、不是用户改的"。
+        for key, old_default, new_default in DEFAULT_BUMPS:
+            if key in bumped:
+                _log.info(
+                    "[N-Guard] 配置迁移（插件自动，非用户操作）：%s 仍为旧默认 %s，"
+                    "已抬到 %s（用户自定义过的值不会被改动）",
+                    key,
+                    old_default,
+                    new_default,
+                )
+    return bumped
