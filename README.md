@@ -67,7 +67,5 @@
 | [SYSTEM-ARCHITECTURE.md](docs/SYSTEM-ARCHITECTURE.md) | N-Guard 消息处理、模块分层、配置、存储和安全设计的实现架构说明。文档标注了其版本基准。 |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | 早期架构设计与评审记录，用于了解设计背景；当前实现以代码和 `SYSTEM-ARCHITECTURE.md` 为准。 |
 | [CODE-WALKTHROUGH.md](docs/CODE-WALKTHROUGH.md) | 面向开发者的源码目录、模块职责和消息处理流程导览，文档标注了版本基准。 |
-| [FEATURE-PLAN.md](docs/FEATURE-PLAN.md) | 历史功能盘点与计划记录，不代表当前版本的功能承诺。 |
-| [SECURITY-AUDIT-v0.6.0.md](docs/SECURITY-AUDIT-v0.6.0.md) | v0.6.0 时期的归档安全审计及问题处理记录，不是当前版本的安全审计报告。 |
 
 版本改动记录见 [CHANGELOG.md](CHANGELOG.md)。
