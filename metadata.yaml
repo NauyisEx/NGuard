@@ -10,7 +10,7 @@ desc: >-
  5.查看处理经过：在控制台查看总览、违规记录、原始消息和动作证据，了解命中规则、处理状态及失败原因。
  6.管理群和机器人：管理群绑定、群成员与免审名单，使用群内管理命令；机器人具备相应平台权限时，也可在操作台执行群管理操作和人工审批入群申请。
 
-version: v0.78.1
+version: v0.78.2
 author: Nauyis
 repo: "https://github.com/NauyisEx/NGuard"
 support_platforms:
