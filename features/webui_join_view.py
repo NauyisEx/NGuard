@@ -234,7 +234,7 @@ async def refresh_join(services: Mapping[str, Any], *, group_ref: str) -> dict[s
     #: 界面也点不动 —— 用户只能看着"处理中"干瞪眼。
     reclaimed = int(await store.reclaim_stale_join_requests(older_than_seconds=120.0) or 0)
     purged = int(await store.purge_join_requests(keep_days=keep_days_of(services)) or 0)
-    port, error = port_or_error(services, "join_refresh")
+    port, error = await port_or_error(services, "join_refresh", group_ref=group_ref)
     if port is None:
         return {
             "ok": False, "enabled": True, "pulled": 0, "purged": purged, "reclaimed": reclaimed,
@@ -316,7 +316,7 @@ async def decide_join(
             "ok": False, "code": "already_decided",
             "detail": "这条申请已被处理或正在处理",
         }
-    port, error = port_or_error(services, "join_decide")
+    port, error = await port_or_error(services, "join_decide", group_ref=group_ref)
     if port is None:
         code = str((error or {}).get("code") or "not_supported")
         detail = str((error or {}).get("detail") or "平台端口不可用")

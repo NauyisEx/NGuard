@@ -68,10 +68,14 @@ from core.ports import (
     JOIN_OP_DECLINE,
     JoinRequestPage,
 )
+from adapters.platform_ids import (
+    QQ_OFFICIAL_PLATFORMS,
+    QQ_OFFICIAL_WEBSOCKET,
+)
 
 _log = get_logger()
 
-PLATFORM_QQ_OFFICIAL = "qq_official"
+PLATFORM_QQ_OFFICIAL = QQ_OFFICIAL_WEBSOCKET
 
 #: 禁言接口的 ``op`` 取值（**平台契约，三种互不通用**，2026-10-05 查证官方文档）。
 #: 抽成常量是为了让"填 0 却发 add"这种错误在代码里**看得见** ——
@@ -287,6 +291,7 @@ class QQOfficialPlatform:
         self,
         bot: Any,
         *,
+        platform_name: str = PLATFORM_QQ_OFFICIAL,
         platform_id: str = "",
         api_timeout: float = 10.0,
         mute_hard_cap_seconds: int = 2_592_000,
@@ -294,6 +299,11 @@ class QQOfficialPlatform:
         on_sent: Any = None,
     ) -> None:
         self._bot = bot
+        self.name = (
+            platform_name
+            if platform_name in QQ_OFFICIAL_PLATFORMS
+            else PLATFORM_QQ_OFFICIAL
+        )
         self.platform_id = str(platform_id or "")
         self._timeout = max(1.0, float(api_timeout))
         self._mute_cap = max(60, int(mute_hard_cap_seconds))
@@ -588,7 +598,8 @@ class QQOfficialPlatform:
                 str(text or ""),
                 str(payload.get("result_id") or ""),
                 str(payload.get("ref_idx") or ""),
-                str(self.platform_id or ""),
+                platform_id=self.platform_id,
+                platform=self.name,
             )
         except Exception as exc:
             _log.warning("[N-Guard] 出站消息登记失败（发送本身已成功）：%s", type(exc).__name__)
@@ -1302,33 +1313,45 @@ class PlatformCache:
 
     def for_event(self, event: Any) -> QQOfficialPlatform | None:
         platform = _safe_get(event, "get_platform_name", "") or PLATFORM_QQ_OFFICIAL
-        if platform != PLATFORM_QQ_OFFICIAL:
+        if platform not in QQ_OFFICIAL_PLATFORMS:
             return None
         platform_id = str(_safe_get(event, "get_platform_id", "") or "")
         key = f"{platform}:{platform_id}"
-        self._last_key = key
+        bot = getattr(event, "bot", None)
         cached = self._cache.get(key)
-        if cached is not None:
+        if cached is not None and (bot is None or cached._bot is bot):
+            self._last_key = key
             return cached
 
-        bot = getattr(event, "bot", None)
         if bot is None:
             return None
         try:
-            port = QQOfficialPlatform(bot, platform_id=platform_id, **self._options)
+            port = QQOfficialPlatform(
+                bot,
+                platform_name=platform,
+                platform_id=platform_id,
+                **self._options,
+            )
         except Exception as exc:
             _log.warning("[N-Guard] 构造平台端口失败（已忽略）：%s", exc)
             return None
         self._cache[key] = port
+        self._last_key = key
         return port
 
-    def latest(self) -> QQOfficialPlatform | None:
-        """最近一次事件见到过的端口。没有则 None。
+    def select(
+        self, platform_id: str = "", platform_name: str = ""
+    ) -> QQOfficialPlatform | None:
+        """按已知实例选端口，或在缓存只有一个匹配端口时返回它。"""
+        ports = [
+            port for port in self._cache.values()
+            if (not platform_id or port.platform_id == platform_id)
+            and (not platform_name or port.name == platform_name)
+        ]
+        return ports[0] if len(ports) == 1 else None
 
-        面板取群资料时**没有事件**（不是消息驱动的），只能借用最近一次
-        事件里的 bot 对象。重启后如果还没有任何消息进来，这里就是 None ——
-        面板必须如实说"机器人还没收到过消息"，而不是报错。
-        """
+    def latest(self) -> QQOfficialPlatform | None:
+        """最近见到的可用端口。群操作通过 :meth:`select` 选取绑定实例。"""
         if not self._last_key:
             return None
         return self._cache.get(self._last_key)

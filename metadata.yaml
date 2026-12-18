@@ -1,12 +1,21 @@
 name: astrbot_plugin_n_guard
-display_name: N-Guard
+display_name: N-Guard智能QQ群管理
+short_desc: QQ 群聊审核与管理，支持本地规则、可选 OCR 和大模型审核。
 desc: >-
-  N-Guard 是 QQ 官方机器人通道群聊审核插件，支持本地词表、正则、图片哈希、可选 OCR 和大模型审核，并可按群配置审核规则与处置方式。
-version: v0.78.4
+  N-Guard 为 QQ 官方机器人提供群聊审核与管理。支持本地词表、正则、图片哈希、可选 OCR 和大模型审核，并可按群配置规则、免审名单与处置方式。
+  Webhook 接入需要 AstrBot 4.25.5 或更高版本。
+tags:
+  - QQ群管理
+  - 群聊审核
+  - 内容审核
+  - 本地规则
+  - N-Guard
+version: v0.78.5
 author: Nauyis
 repo: "https://github.com/NauyisEx/NGuard"
 support_platforms:
   - qq_official
+  - qq_official_webhook
 astrbot_version: ">=4.24.2"
 help: >-
   在 N-Guard 控制台绑定群并配置审核策略。群内发送「群守卫帮助」可查看可用命令。

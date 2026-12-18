@@ -37,6 +37,7 @@ from core import keys
 from core.features import FeatureContext, FeatureSpec
 from core.log import get_logger
 from features.groupmeta_cache import RefreshGuard
+from features.platform_instances import resolve_group_port
 
 _log = get_logger()
 
@@ -55,9 +56,6 @@ CODE_RATE_LIMITED = "rate_limited"
 #: 群资料拉取受平台端口的超时约束；该超时由 ``advanced.api_timeout_seconds`` 配置，
 #: 端口在装配时读到它，因此本功能声明消费该键（面板改这里即影响取数等待时长）。
 GROUPMETA_CONFIG_KEYS: tuple[str, ...] = (keys.ADV_API_TIMEOUT_SECONDS,)
-
-#: 借不到客户端时的可读说明（如实降级，不是故障）。
-_NO_CLIENT_DETAIL = "机器人还没收到过消息，暂时借不到平台客户端。先在群里发一条消息再试。"
 
 #: 结果码 → 人话。**这些文案是给用户看的。**
 _CODE_HINTS: dict[str, str] = {
@@ -120,11 +118,13 @@ class GroupMetaService:
         *,
         store: Any = None,
         platforms: Any = None,
+        context: Any = None,
         settings: Any = None,
         clock: Any = None,
     ) -> None:
         self._store = store
         self._platforms = platforms
+        self._context = context
         self._settings = settings
         self._clock = clock
         # 缓存 + 全局节流（每群 TTL / 跨群 15 次每分钟）。只看注入的 clock 计时，
@@ -143,18 +143,6 @@ class GroupMetaService:
                 _log.warning("[N-Guard] 时钟服务取值失败，群资料改用系统时间")
                 return time.time()
         return time.time()
-
-    def _client(self) -> Any:
-        """借最近一次事件见到过的平台客户端；借不到返回 ``None``。"""
-        platforms = self._platforms
-        latest = getattr(platforms, "latest", None) if platforms is not None else None
-        if not callable(latest):
-            return None
-        try:
-            return latest()
-        except Exception as exc:
-            _log.warning("[N-Guard] 取平台客户端失败（按「借不到」处理）：%s", exc)
-            return None
 
     async def _persist(self, record: Mapping[str, Any]) -> int:
         """落库，返回写入条数。**不做假成功**：没写进去就返回 0，由上层如实反映。"""
@@ -210,10 +198,11 @@ class GroupMetaService:
         if not ref:
             return self._plain(CODE_FAILED, "", "群标识为空")
 
-        port = self._client()
+        port, detail = await resolve_group_port(
+            self._platforms, self._store, ref, context=self._context,
+        )
         if port is None:
-            # 没有端口 = 机器人还没收到过消息 —— 这是如实降级，不是故障
-            return self._plain(CODE_NO_CLIENT, ref, _NO_CLIENT_DETAIL)
+            return self._plain(CODE_NO_CLIENT, ref, detail)
         getter = getattr(port, "group_profile", None)
         if not callable(getter):
             # 旧端口没有这个方法：同样归入"借不到"，并说清楚该怎么办
@@ -351,6 +340,7 @@ def _build_group_meta(services: Mapping[str, Any]) -> GroupMetaService:
     return GroupMetaService(
         store=services.get("store"),
         platforms=services.get("platforms"),
+        context=services.get("context"),
         settings=services.get("settings"),
         clock=services.get("clock"),
     )

@@ -27,7 +27,7 @@ def read_current_version() -> str:
     manifest = (ROOT / "metadata.yaml").read_text(encoding="utf-8-sig")
     match = VERSION_FIELD.search(manifest)
     if match is None:
-        raise ValueError("metadata.yaml must contain one semantic version such as v0.78.4")
+        raise ValueError("metadata.yaml must contain one semantic version such as v1.2.3")
     return match.group(1)
 
 

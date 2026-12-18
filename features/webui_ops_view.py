@@ -226,19 +226,6 @@ async def run_op(
     if guard is not None:
         return guard
 
-    # ⚠️ 这是**第一道**平台连接检查（分发之前）。每个操作在
-    # ``webui_ops_actions`` 里还有**第二道**（``port_or_error``）。
-    # 两道都保留是刻意的：这里拦在分发前、省掉无谓调用，
-    # 那里保证"每个操作自己都不依赖调用方先检查过"。
-    # 证伪时验证过：只拆掉任一层，端到端仍然全绿（另一层挡着）；
-    # 两层都拆才变红 —— 即测试确实覆盖了这个行为。
-    state = platform_state(services)
-    if not state["ready"] and op.op_id != "recheck_text":
-        # 平台连接还没建立（重启后没有消息进来）—— 给**可操作的**原因，
-        # 而不是让用户对着一个平台错误码猜。
-        return result(op.op_id, ok=False, code=CODE_NOT_SUPPORTED,
-                      detail=state["reason"], extra={"platform_hint": state["hint"]})
-
     out = await _execute(services, op, group, values)
     out["group_ref"] = group
     audit(op.op_id, group, out)

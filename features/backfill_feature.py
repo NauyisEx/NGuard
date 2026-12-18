@@ -37,12 +37,8 @@
 
 平台端口**如实取**
 ------------------
-用现成的 ``PlatformCache.latest()``（``main.py`` 里那个）。刚重启且还没收到任何
-事件时它返回 ``None`` —— 此时**保持 pending、推迟再试**并写可见诊断
-``no_platform_port``。**不**去遍历 ``platform_insts[*].get_client()``
-（那条路的平台标识语义没人验证过，猜着接等于拿一个未验证的 id 去撤真实消息）。
-端口拿得到时还要核对 ``port.platform_id`` 与快照里的 ``platform_id`` 一致 ——
-多机器人实例下，"最近端口"可能是**另一个 bot**，拿它去撤这个群必然失败/错撤。
+从 ``PlatformCache`` 取消息快照所属的机器人端口。目标实例还没收到群消息时，
+保留 pending 等待下次重试，并记录未能取到端口的原因。
 
 后台任务契约
 ------------
@@ -57,6 +53,7 @@ import asyncio
 import time
 from typing import Any, Iterable, Mapping, Sequence
 
+from adapters.platform_ids import QQ_OFFICIAL_PLATFORMS
 from core import keys
 from core.context import (
     MATERIAL_RAW_PAYLOAD,
@@ -737,25 +734,25 @@ def _platform_scope(settings: Any) -> tuple[str, ...] | None:
 
 
 def _platform_port(services: Mapping[str, Any], row: Mapping[str, Any]) -> tuple[Any, str]:
-    """取平台端口，并**核对实例标识**。返回 ``(端口, 取不到的原因)``。
-
-    ⚠️ 为什么必须核对 ``platform_id``：``PlatformCache.latest()`` 返回的是
-    "最近一次事件见过的那一个端口"。多机器人实例下，它可能是**另一个 bot** ——
-    拿它去撤这个群的消息，轻则失败、重则撤错（两个 bot 眼里的群 openid 不同）。
-    """
+    """按消息快照的实例标识和适配器类型取端口。"""
     platforms = services.get("platforms")
+    select = getattr(platforms, "select", None)
     latest = getattr(platforms, "latest", None)
-    if not callable(latest):
+    if not callable(select) and not callable(latest):
         return None, "no_platform_cache"
+    want = str(row.get("platform_id") or "")
+    platform_type = str(row.get("platform") or "")
     try:
-        port = latest()
+        if callable(select):
+            port = select(want, platform_type if platform_type in QQ_OFFICIAL_PLATFORMS else "")
+        else:
+            port = latest()
     except Exception as exc:  # noqa: BLE001
         _log.warning("[N-Guard] 补判取平台端口失败（%s）", type(exc).__name__)
         return None, "platform_port_error"
     if port is None:
         # 刚重启、还没收到任何事件 —— 这是**正常状态**，不是故障。
         return None, "no_platform_port"
-    want = str(row.get("platform_id") or "")
     got = str(getattr(port, "platform_id", "") or "")
     if want and got != want:
         return None, "platform_port_mismatch"

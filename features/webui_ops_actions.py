@@ -81,7 +81,7 @@ def recv_hint(setting: str) -> str:
 
 async def do_send(services: Mapping[str, Any], op_id: str, group: str,
                   v: Mapping[str, Any]) -> dict[str, Any]:
-    port, error = port_or_error(services, op_id)
+    port, error = await port_or_error(services, op_id, group_ref=group)
     if error is not None:
         return error
 
@@ -213,7 +213,7 @@ async def do_send(services: Mapping[str, Any], op_id: str, group: str,
         action = await port.send_group_passive(group, text, reply_to,
                                                quote_ref=quote_ref, trace=trace)
     else:
-        allowed = await proactive_allowed(services, group)
+        allowed = await proactive_allowed(port, group)
         if allowed is False:
             # 已知该群关了主动消息 —— 不发这一次注定失败的请求，直接给可操作的原因。
             # （也少一次无谓的风控暴露。）
@@ -292,9 +292,8 @@ def _send_note(*, quote_ref: str, reply_to: str, action: Any) -> str:
     )
 
 
-async def proactive_allowed(services: Mapping[str, Any], group: str) -> bool | None:
+async def proactive_allowed(port: Any, group: str) -> bool | None:
     """该群是否允许主动消息。``None`` = **查不到，不拦**（见模块文档）。"""
-    port, _error = port_or_error(services, "group_profile")
     probe = getattr(port, "group_profile", None) if port is not None else None
     if not callable(probe):
         return None
@@ -315,7 +314,7 @@ async def proactive_allowed(services: Mapping[str, Any], group: str) -> bool | N
 
 async def do_recall(services: Mapping[str, Any], op_id: str, group: str,
                     v: Mapping[str, Any]) -> dict[str, Any]:
-    port, error = port_or_error(services, op_id)
+    port, error = await port_or_error(services, op_id, group_ref=group)
     if error is not None:
         return error
 
@@ -362,7 +361,7 @@ async def do_recall(services: Mapping[str, Any], op_id: str, group: str,
 
 async def do_mute(services: Mapping[str, Any], op_id: str, group: str,
                   v: Mapping[str, Any]) -> dict[str, Any]:
-    port, error = port_or_error(services, op_id)
+    port, error = await port_or_error(services, op_id, group_ref=group)
     if error is not None:
         return error
 
@@ -390,7 +389,7 @@ async def do_mute(services: Mapping[str, Any], op_id: str, group: str,
 
 async def query_profile(services: Mapping[str, Any], group: str) -> dict[str, Any]:
     """查群资料 —— 既是一个操作，也是操作台的**前置状态展示**。"""
-    port, error = port_or_error(services, "group_profile")
+    port, error = await port_or_error(services, "group_profile", group_ref=group)
     if error is not None:
         return error
     try:
@@ -516,7 +515,7 @@ async def query_mute_state(services: Mapping[str, Any], group: str) -> dict[str,
     ⚠️ 查不到时**如实说"查不到"**，绝不返回一个空列表冒充"没有人被禁言" ——
     那会让用户以为某人没被禁言，从而做出相反的处置。
     """
-    port, error = port_or_error(services, "mute_state")
+    port, error = await port_or_error(services, "mute_state", group_ref=group)
     if error is not None:
         return error
     probe = getattr(port, "mute_state", None)

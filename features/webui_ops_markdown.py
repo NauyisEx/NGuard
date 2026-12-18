@@ -182,7 +182,7 @@ async def _resolve_quote_and_reply(
 async def do_send_markdown(services: Mapping[str, Any], op_id: str, group: str,
                            v: Mapping[str, Any]) -> dict[str, Any]:
     """发一条 Markdown 消息。**永不抛异常**（由 ``_execute`` 兜底，这里也自成闭环）。"""
-    port, error = port_or_error(services, op_id)
+    port, error = await port_or_error(services, op_id, group_ref=group)
     if error is not None:
         return error
 
@@ -270,7 +270,7 @@ async def do_send_markdown(services: Mapping[str, Any], op_id: str, group: str,
         # 这里若也在顶部 import 它就会成环。函数内 import 不影响运行期行为。
         from features.webui_ops_actions import proactive_allowed
 
-        allowed = await proactive_allowed(services, group)
+        allowed = await proactive_allowed(port, group)
         if allowed is False:
             return result(
                 op_id, ok=False, code=CODE_PERMISSION_DENIED,

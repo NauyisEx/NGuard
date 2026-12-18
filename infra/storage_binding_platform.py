@@ -12,7 +12,7 @@
 ------
 * ``platform_id=''`` 表示**未知实例**（历史记录，或消费时没拿到实例 id）。
   界面必须如实显示「未知（历史记录）」，**绝不许猜**。
-* 回填只在"当前只有一个 qq_official 实例"时由上层调用 —— 见
+* 回填只在"当前只有一个 QQ 官方机器人适配器实例"时由上层调用 —— 见
   :meth:`GroupBindingPlatformMixin.backfill_binding_platform` 的说明。
 """
 
@@ -78,7 +78,7 @@ class GroupBindingPlatformMixin:
     async def backfill_binding_platform(self, platform_id: str) -> int:
         """把**所有**还没标注实例的绑定回填成 ``platform_id``。返回改动行数。
 
-        ⚠️ **只在 AstrBot 当前只有一个 qq_official 实例时才允许调用。**
+        ⚠️ **只在 AstrBot 当前只有一个 QQ 官方机器人适配器实例时才允许调用。**
         多条实例时无法判断历史记录属于哪一个 —— 宁可让它继续显示
         「未知（历史记录）」，也**不许猜**：猜错会把 A 机器人的群标成 B 的，
         而两者在平台眼里其实是**完全不同的两个群**（官方：不同 bot 的群

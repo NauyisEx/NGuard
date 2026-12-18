@@ -12,7 +12,6 @@
    这是本项目最重要的工程约束之一 —— 旧项目最大的教训就是业务逻辑与
    平台 SDK 缠在一起，导致既测不了也改不动。
 
-版本号三处同步之一（另两处：`metadata.yaml` 的 `version`、`main.py` 的 `PLUGIN_VERSION`）。
 """
 
-__version__ = "v0.1.0"
+from .version import __version__ as __version__

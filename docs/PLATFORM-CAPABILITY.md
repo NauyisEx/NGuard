@@ -1,11 +1,12 @@
 # QQ 官方机器人平台能力与 N-Guard 处理范围
 
-本文概述 N-Guard 在 AstrBot `qq_official` 平台上的使用前提和能力边界。QQ 开放平台、群设置与 AstrBot 适配器可能更新，实际行为以当前平台配置及接口响应为准。
+本文概述 N-Guard 在 AstrBot QQ 官方机器人 WebSocket（`qq_official`）和 Webhook（`qq_official_webhook`）适配器上的使用前提和能力边界。QQ 开放平台、群设置与 AstrBot 适配器可能更新，实际行为以当前平台配置及接口响应为准。
 
 ## 使用前提
 
-- 在 AstrBot 中配置并启用 QQ 官方机器人平台。
-- 要审核机器人未被提及的群消息，需要平台和群设置允许接收相应消息。
+- WebSocket 从 AstrBot 4.24.2 起可用，通过长连接接收平台事件。
+- Webhook 从 AstrBot 4.25.5 起可用。该版本开始在 AstrBot 层验证 QQ Webhook 事件签名。N-Guard 使用 AstrBot 已分发的事件。Webhook 需要 QQ 平台可访问的 HTTPS 回调和相应的事件订阅。
+- 审核机器人未被提及的群消息需要 AstrBot 4.26.0 或更高版本，以及相应的 QQ 平台权限和群设置。Webhook 还需订阅普通群消息事件（`GROUP_MESSAGE_CREATE`）。[AstrBot 4.26.0 发行说明](https://github.com/AstrBotDevs/AstrBot/releases/tag/v4.26.0)
 - 撤回他人消息、禁言和入群申请管理需要相应平台权限及机器人群角色。
 - 使用大模型审核时，消息内容会发送给群配置所选的模型服务；本地审核规则可在不启用大模型的情况下运行。
 

@@ -80,7 +80,7 @@ class GuardPipeline:
         stages: StagePipeline | None = None,
         policy_resolver: PolicyResolver | None = None,
         commands: CommandRegistry | None = None,
-        supported_platforms: Sequence[str] = ("qq_official",),
+        supported_platforms: Sequence[str] = ("qq_official", "qq_official_webhook"),
         services: Mapping[str, Any] | None = None,
         clock: Any = None,
         on_skip: Callable[[str], None] | None = None,

@@ -1,12 +1,12 @@
 {
   "views": {
     "console": {
-      "title": "N-Guard 控制台"
+      "title": "N-Guard智能QQ群管理"
     }
   },
   "pages": {
     "console": {
-      "title": "N-Guard 控制台"
+      "title": "N-Guard智能QQ群管理"
     }
   }
 }

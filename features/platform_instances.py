@@ -8,7 +8,8 @@
 AstrBot 的 ``context.platform_manager.platform_insts`` 是一个 ``list[Platform]``：
 
 * ``platform.meta()`` → ``PlatformMetadata``，含 ``.id``（**实例标识，就是事件里的
-  ``platform_id``**）、``.name``（平台类型，如 ``qq_official``）、``.description``；
+  ``platform_id``**）、``.name``（平台类型，如 ``qq_official`` 或
+  ``qq_official_webhook``）、``.description``；
 * ``platform.config`` → **原始配置字典**。
 
 ⚠️ ``platform.config`` 里**有 ``secret`` 之类的机密**。因此本模块只允许从中读
@@ -25,14 +26,15 @@ AstrBot 的 ``context.platform_manager.platform_insts`` 是一个 ``list[Platfor
 
 from __future__ import annotations
 
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
+from adapters.platform_ids import QQ_OFFICIAL_PLATFORMS
 from core.log import get_logger
 
 _log = get_logger()
 
 #: 本插件支持的平台类型。与 ``features.platform_feature.SUPPORTED_PLATFORMS`` 同源口径。
-DEFAULT_PLATFORM_TYPE = "qq_official"
+DEFAULT_PLATFORM_TYPE = QQ_OFFICIAL_PLATFORMS
 
 #: **只允许**从 ``platform.config`` 里读这几个键（公开的应用标识）。
 #: 任何"机密"（secret / app_secret / token / password…）都不在名单里 ——
@@ -113,7 +115,7 @@ def _iter_instances(context: Any) -> Iterable[Any]:
 
 
 def list_platform_instances(
-    context: Any, *, platform_type: str = DEFAULT_PLATFORM_TYPE
+    context: Any, *, platform_type: str | Iterable[str] | None = DEFAULT_PLATFORM_TYPE
 ) -> list[dict[str, str]]:
     """列出匹配平台的实例，**只含可安全下发的字段**。
 
@@ -121,6 +123,15 @@ def list_platform_instances(
     类型取不到时按"未知类型"处理：保守地**保留**（否则真实实例会因元信息缺失
     而从面板消失），但这不改变任何机密边界 —— 机密根本不在采集范围里。
     """
+    if platform_type is None:
+        allowed_types = frozenset()
+    elif isinstance(platform_type, str):
+        allowed_types = frozenset({platform_type}) if platform_type else frozenset()
+    else:
+        allowed_types = frozenset(
+            item for item in platform_type if isinstance(item, str) and item
+        )
+
     out: list[dict[str, str]] = []
     for instance in _iter_instances(context):
         try:
@@ -129,7 +140,7 @@ def list_platform_instances(
             if not pid:
                 continue
             ptype = _instance_type(instance, meta)
-            if platform_type and ptype and ptype != platform_type:
+            if allowed_types and ptype and ptype not in allowed_types:
                 continue
             out.append(
                 {
@@ -171,9 +182,52 @@ def single_instance_id(instances: list[dict[str, str]]) -> str:
     return ids[0] if len(ids) == 1 else ""
 
 
+async def resolve_group_port(
+    platforms: Any, store: Any, group_ref: str, *, context: Any = None
+) -> tuple[Any, str]:
+    """根据当前群绑定选择端口，找不到时返回一条可显示的原因。"""
+    if platforms is None:
+        return None, "平台服务尚未装配。请稍后刷新控制台重试。"
+    try:
+        lookup = getattr(store, "find_bound_for_group", None)
+        binding = await lookup(group_ref) if callable(lookup) else None
+        bound_id = ""
+        if isinstance(binding, Mapping):
+            bound_id = str(binding.get("platform_id") or "")
+        instances = list_platform_instances(context)
+        manager = getattr(context, "platform_manager", None)
+        if not instances and getattr(manager, "platform_insts", None) is not None:
+            return None, "AstrBot 当前没有可用的 QQ 官方机器人实例。请先启用机器人。"
+        if not bound_id and len(instances) > 1:
+            return None, "无法确定该群所属的机器人实例。请在「群与绑定」中完成绑定后重试。"
+
+        target = [item for item in instances if not bound_id or item["id"] == bound_id]
+        if (instances and not target) or len(target) > 1:
+            return None, "该群绑定的机器人实例当前不可用。请在「群与绑定」中核对实例。"
+        platform_id = bound_id or (target[0]["id"] if target else "")
+        platform_type = target[0]["type"] if target else ""
+        select = getattr(platforms, "select", None)
+        if callable(select):
+            port = select(platform_id, platform_type)
+            if port is None and not platform_id and len(platforms) > 1:
+                return None, "无法确定该群所属的机器人实例。请在「群与绑定」中完成绑定后重试。"
+        else:
+            latest = getattr(platforms, "latest", None)
+            port = latest() if callable(latest) else None
+            if platform_id and getattr(port, "platform_id", "") != platform_id:
+                port = None
+        if port is None:
+            return None, "目标机器人尚未收到群消息。请在该机器人的群里发一条消息后重试。"
+        return port, ""
+    except Exception as exc:
+        _log.warning("[N-Guard] 选择群所属机器人实例失败：%s", type(exc).__name__)
+        return None, "暂时无法确认该群所属的机器人实例。请检查群绑定后重试。"
+
+
 __all__ = [
     "DEFAULT_PLATFORM_TYPE",
     "label_of",
     "list_platform_instances",
+    "resolve_group_port",
     "single_instance_id",
 ]

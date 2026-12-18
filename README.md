@@ -1,8 +1,8 @@
-# N-Guard
+# N-Guard智能QQ群管理
 
 **面向 QQ 官方群的内容审核与管理插件。** N-Guard 组合本地文字规则、图片感知哈希、可选 OCR 与大模型审核，支持按群设置审核策略和处置方式，并在控制台查看处理记录。
 
-当前发行版本为 **v0.78.4**，支持 AstrBot **4.24.2 及以上版本**，平台适配器为 `qq_official`。
+当前发行版本为 **v0.78.5**，支持 AstrBot 的 QQ 官方机器人 WebSocket（`qq_official`，**4.24.2 及以上**）和 Webhook（`qq_official_webhook`，**4.25.5 及以上**）。
 
 ## 功能
 
@@ -14,10 +14,12 @@
 
 ## 安装前需要准备
 
-1. 安装 AstrBot **4.24.2 或更高版本**，并接入 QQ 官方机器人 `qq_official` 平台。
-2. 如需审核未提及机器人的群消息，请在 QQ 开放平台和群设置中允许机器人接收相应范围的群消息。
+1. 按所选接入方式安装相应版本的 AstrBot，并在 AstrBot 中启用 QQ 官方机器人。
+2. 如需审核未提及机器人的群消息，请使用 AstrBot **4.26.0 或更高版本**，并确认 QQ 开放平台和群设置允许机器人接收相应消息。
 3. 撤回他人消息或禁言成员需要机器人具有相应的平台权限。没有权限时，可使用只上报方式。
 4. 只有启用大模型审核的群需要可用的模型服务。模型需先在 AstrBot 中配置，再在 N-Guard 群配置中选择。
+
+Webhook 需要 QQ 平台可以访问 AstrBot 的 HTTPS 回调地址。AstrBot 从 **4.25.5** 起验证 QQ Webhook 事件签名。配置步骤见插件目录内的 `docs/USER-GUIDE.md`。
 
 ## 首次使用
 
@@ -46,7 +48,7 @@
 | `OCR-LICENSES.md` | 可选 OCR 引擎、模型与主要依赖的上游许可证来源。 |
 | `MARKDOWN-GUIDE.md` | 发送 Markdown 消息、图片及按钮的写法和限制。 |
 | `MARKDOWN-EXAMPLES.md` | 可复制后修改的 Markdown 消息示例。 |
-| `PLATFORM-CAPABILITY.md` | QQ 官方机器人平台的接收范围、管理权限和能力边界。 |
+| `PLATFORM-CAPABILITY.md` | QQ 官方机器人两种接入方式的接收范围、权限、安全边界和能力限制。 |
 | `SYSTEM-ARCHITECTURE.md` | 插件模块、消息处理流程、存储和隐私边界概述。 |
 
 发行变更摘要位于插件目录下的 `CHANGELOG.md`。

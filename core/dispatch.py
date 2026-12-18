@@ -45,7 +45,7 @@ class DispatchContext:
     policy: EffectivePolicy = field(default_factory=EffectivePolicy)
     now: float = 0.0
     commands: CommandRegistry | None = None
-    supported_platforms: tuple[str, ...] = ("qq_official",)
+    supported_platforms: tuple[str, ...] = ("qq_official", "qq_official_webhook")
     #: 生效实例白名单（``keys.ENABLED_PLATFORM_IDS``）。
     #:
     #: ``None`` = 本次运行**没有**拿到这一项配置（嵌入式调用 / 单测），
@@ -175,7 +175,8 @@ class EnabledGate:
 class PlatformGate:
     """平台**类型**门：不是本插件支持的平台，直接忽略。
 
-    ⚠️ 它**只看平台类型**（``envelope.platform``，例如 ``qq_official``），
+    ⚠️ 它**只看平台类型**（``envelope.platform``，例如 ``qq_official`` 或
+    ``qq_official_webhook``），
     与"是哪一个机器人实例"无关 —— 实例维度的判定在
     :class:`PlatformScopeGate`。早前这里的 docstring 写成"平台/实例"，
     与实现不符：实现里从来没有读过 ``platform_id``。已经改正。

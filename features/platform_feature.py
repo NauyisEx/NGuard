@@ -19,6 +19,7 @@ import asyncio
 from typing import Any, Mapping
 
 from adapters.qq_official import PlatformCache
+from adapters.platform_ids import QQ_OFFICIAL_PLATFORMS
 from core import keys
 from core.features import FeatureContext, FeatureSpec
 from core.log import get_logger
@@ -31,8 +32,8 @@ from infra.event_dedup import (
 
 _log = get_logger()
 
-#: 等平台实例出现的最长时间（秒）。AstrBot 的 QQ WebSocket 建连通常数秒内完成，
-#: 30 秒足够覆盖；再久没出现就说明机器人是停用的（合理配置），不该无限等下去。
+#: 等平台实例出现的最长时间（秒）。QQ 官方适配器在 AstrBot 启动阶段注册实例，
+#: 30 秒用于覆盖初始化延迟；再久没出现就说明没有活动实例，不该无限等下去。
 WAIT_PLATFORM_READY_SECONDS = 30
 
 #: 迁移完成后的巡检间隔（秒）。只做"内存检查 + 必要时一次计数查询"，开销极小。
@@ -51,7 +52,7 @@ PLATFORM_CONFIG_KEYS: tuple[str, ...] = (
 )
 
 #: 本插件支持的平台。改这里即可扩展（新增平台时同时加一个适配器）。
-SUPPORTED_PLATFORMS: tuple[str, ...] = ("qq_official",)
+SUPPORTED_PLATFORMS: tuple[str, ...] = QQ_OFFICIAL_PLATFORMS
 
 
 def provide(ctx: FeatureContext) -> None:
@@ -116,7 +117,7 @@ def _build_platforms(services: Mapping[str, Any]) -> PlatformCache:
 async def _migrate_platform_scope(services: Mapping[str, Any]) -> None:
     """升级迁移：把「多机器人实例」相关的历史数据补齐。
 
-    两件事，都**只在当前恰好只有一个 qq_official 实例**时做：
+    两件事，都**只在当前恰好只有一个 QQ 官方机器人适配器实例**时做：
 
     1. **旧绑定回填**：``platform_id=''`` 的历史记录回填成那个唯一实例。
        理由：现在只有一条实例时，这个推断是**可靠的**（历史记录只可能来自它）。

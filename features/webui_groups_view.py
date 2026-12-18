@@ -393,7 +393,7 @@ async def build_groups(services: Mapping[str, Any]) -> dict[str, Any]:
         "platform_instances": instances,
         "enabled_platform_ids": enabled_ids,
         "instance_count": len(instances),
-        #: AstrBot 里不止一个 qq_official 实例时才在群表显示「机器人」列 ——
+        #: AstrBot 里不止一个 QQ 官方机器人适配器实例时才在群表显示「机器人」列 ——
         #: 单实例加一列是纯噪声（每一行都相同）。
         "multi_instance": len(instances) > 1,
         #: 一个都没启用时为真 —— 面板据此给出醒目的红色警告。

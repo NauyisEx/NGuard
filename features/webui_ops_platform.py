@@ -8,15 +8,8 @@
 * :mod:`features.webui_ops_actions`：**每个操作具体做什么**；
 * :mod:`features.webui_ops_view`：面板入口与调度（页面、单发、批量）。
 
-⚠️ 本模块承载一条**硬边界**（真机事实）
----------------------------------------
-QQ 开放平台的客户端对象只存在于事件里（``event.bot``）。面板是 HTTP 驱动的，
-**没有事件**，只能借用 ``PlatformCache.latest()``：最近一次事件见到的那个 bot。
-
-> **AstrBot 重启后若还没有任何群消息进来，面板的发送/撤回/禁言一定失败。**
-
-这不是缺陷（换任何插件都一样），但会表现成"功能坏了"。所以
-:func:`platform_state` 把它做成一等公民：页面顶部可见、失败时给可操作建议。
+面板从事件端口缓存中选取群绑定的机器人。AstrBot 重启后，等待该实例收到群消息，
+对应的端口才可用于发送和群管理。
 """
 
 from __future__ import annotations
@@ -37,6 +30,7 @@ from core.models import (
     CODE_SKIPPED,
     CODE_TIMEOUT,
 )
+from features.platform_instances import resolve_group_port
 from features.webui_ops_catalog import (
     CLEAN_ID_REF,
     CLEAN_MESSAGE_ID,
@@ -128,15 +122,18 @@ def port_of(services: Mapping[str, Any]) -> Any:
         return None
 
 
-def port_or_error(services: Mapping[str, Any], op_id: str) -> tuple[Any, dict[str, Any] | None]:
+async def port_or_error(
+    services: Mapping[str, Any], op_id: str, *, group_ref: str
+) -> tuple[Any, dict[str, Any] | None]:
     """``(端口, 错误结果)`` —— 端口可用时错误结果为 ``None``。"""
-    port = port_of(services)
+    port, detail = await resolve_group_port(
+        service_of(services, "platforms"), service_of(services, "store"), group_ref,
+        context=service_of(services, "context"),
+    )
     if port is not None:
         return port, None
-    state = platform_state(services)
     return None, result(
-        op_id, ok=False, code=CODE_NOT_SUPPORTED,
-        detail=state["reason"], extra={"platform_hint": state["hint"]},
+        op_id, ok=False, code=CODE_NOT_SUPPORTED, detail=detail,
     )
 
 

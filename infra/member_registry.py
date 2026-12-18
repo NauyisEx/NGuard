@@ -29,6 +29,7 @@ import math
 from typing import Any, Mapping, Sequence
 
 from core.log import get_logger
+from adapters.platform_ids import QQ_OFFICIAL_PLATFORMS
 from core.models import (
     PROFILE_SOURCE_GROUP_MESSAGE,
     PROFILE_SOURCE_QQ_GROUP_MESSAGE,
@@ -221,7 +222,7 @@ class MemberRegistry:
                     item["sender_avatar"] = avatar
                 item["profile_observed_at"] = observed_at
                 item["profile_message_at"] = ts
-                if platform == "qq_official" and (member_nickname or avatar):
+                if platform in QQ_OFFICIAL_PLATFORMS and (member_nickname or avatar):
                     item["profile_source"] = PROFILE_SOURCE_QQ_GROUP_MESSAGE
                 else:
                     item["profile_source"] = PROFILE_SOURCE_GROUP_MESSAGE
@@ -232,7 +233,8 @@ class MemberRegistry:
             source = getattr(envelope, "role_source", "")
             source = source if isinstance(source, str) else ""
             has_observed_role = (
-                platform != "qq_official" or source == ROLE_SOURCE_QQ_GROUP_MESSAGE
+                platform not in QQ_OFFICIAL_PLATFORMS
+                or source == ROLE_SOURCE_QQ_GROUP_MESSAGE
             )
             if (
                 role in {"member", "admin", "owner"}

@@ -36,7 +36,6 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Callable, Mapping
 
-from adapters.qq_official import PLATFORM_QQ_OFFICIAL
 from core import keys
 from core.log import get_logger
 from infra.storage_raw import DEFAULT_MAX_ROWS
@@ -87,26 +86,16 @@ def build_outbound_sink(services: Mapping[str, Any]) -> Callable[..., None] | No
         )
         return None
 
-    #: 实例 id 从**平台端口**取（它构造时就带着自己的 platform_id）——
-    #: 不从 settings 猜。取自管道的"哪个实例在发"，而不是"配置里配了哪些实例"，
-    #: 后者在多实例时会把每条出站消息都记到错误的实例上。
-    #: ⚠️ 签名必须与**适配器的调用**一致（5 个位置参数）。
-    #: 2026-10-06 真机实测：这里漏了 ``platform_id`` ⇒ 适配器传 5 个、
-    #: 函数只收 4 个 ⇒ ``TypeError`` ⇒ **登记一次都没成功过**，
-    #: 而表面上一切正常（消息照发、只在日志里一行 WARN）。
-    #: 教训：**跨模块的函数签名必须被测试固定住**（见 e2e_outbound_archive ①）。
     def sink(
         group_ref: str,
         text: str,
         message_id: str,
         quote_ref: str,
-        platform_id: str = "",
+        *,
+        platform_id: str,
+        platform: str,
     ) -> None:
-        """**同步**回调（适配器在发送成功后调用）。内部转成后台任务。
-
-        ``platform_id`` 由适配器给出（它知道自己是哪个实例）——
-        从配置里猜在多实例时会把消息记到错误的实例上。
-        """
+        """将发送端口提供的适配器类型和实例 ID 一并交给后台归档。"""
         if not group_ref or not message_id:
             # 没有群或没有消息 ID ⇒ 记下来也没法撤回，不浪费一次写盘。
             return
@@ -124,6 +113,7 @@ def build_outbound_sink(services: Mapping[str, Any]) -> Callable[..., None] | No
                 message_id=message_id,
                 quote_ref=quote_ref,
                 platform_id=platform_id,
+                platform=platform,
                 #: 每次发送时读当前配置（不在装配时缓存）—— 改上限后无需重启。
                 max_rows=_configured_max_rows(settings),
             )
@@ -142,6 +132,7 @@ async def _persist(
     message_id: str,
     quote_ref: str,
     platform_id: str,
+    platform: str,
     max_rows: int,
 ) -> None:
     """真正落盘。**任何失败只记日志**（登记失败不该影响已完成的发送）。"""
@@ -151,7 +142,7 @@ async def _persist(
             text=text,
             message_id=message_id,
             quote_ref=quote_ref,
-            platform=PLATFORM_QQ_OFFICIAL,
+            platform=platform,
             platform_id=platform_id,
             max_rows=max_rows,
         )
