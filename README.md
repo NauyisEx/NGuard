@@ -50,22 +50,23 @@
 
 ## 文档导航
 
+请打开插件包下的docs文件夹阅读以下文档。
+
 `docs/` 中的文档按主题整理。遇到问题时，可从对应说明开始查找。
 
 | 文档 | 适合查找的内容 |
 | --- | --- |
-| [USER-GUIDE.md](docs/USER-GUIDE.md) | 首选使用手册，涵盖安装、首次配置、审核规则、群内命令、控制台、模型、邮件和故障排查。 |
-| [OPERATIONS-REFERENCE.md](docs/OPERATIONS-REFERENCE.md) | 控制台「操作台」中的操作类型、参数和 QQ 平台限制。 |
-| [JUDGE-PROMPT.md](docs/JUDGE-PROMPT.md) | 大模型审核提示词的组成、返回格式和自定义方式。 |
-| [OCR.md](docs/OCR.md) | 图片文字 OCR 的配置、识别流程、引擎安装和使用限制。 |
-| [OCR-LICENSES.md](docs/OCR-LICENSES.md) | 可选 OCR 引擎及其依赖的许可证信息。 |
-| [MARKDOWN-GUIDE.md](docs/MARKDOWN-GUIDE.md) | 通过操作台发送 QQ Markdown 消息的格式和平台限制。 |
-| [MARKDOWN-EXAMPLES.md](docs/MARKDOWN-EXAMPLES.md) | Markdown 消息的示例及功能验证记录。 |
-| [PAGINATION-v0.74.0.md](docs/PAGINATION-v0.74.0.md) | 违规、原始记录和动作证据页面的总量统计、分页设计与快速切页处理。 |
-| [PLATFORM-CAPABILITY.md](docs/PLATFORM-CAPABILITY.md) | QQ 开放平台的消息、群管理接口和审核能力范围调研。文中包含调研日期，平台行为请以 QQ 官方当前文档为准。 |
-| [ASTRBOT-VERIFIED.md](docs/ASTRBOT-VERIFIED.md) | AstrBot 事件、平台接口和插件页面机制的源码核验记录，带有核验日期。 |
-| [SYSTEM-ARCHITECTURE.md](docs/SYSTEM-ARCHITECTURE.md) | N-Guard 消息处理、模块分层、配置、存储和安全设计的实现架构说明。文档标注了其版本基准。 |
-| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | 早期架构设计与评审记录，用于了解设计背景；当前实现以代码和 `SYSTEM-ARCHITECTURE.md` 为准。 |
-| [CODE-WALKTHROUGH.md](docs/CODE-WALKTHROUGH.md) | 面向开发者的源码目录、模块职责和消息处理流程导览，文档标注了版本基准。 |
+| USER-GUIDE.md | 首选使用手册，涵盖安装、首次配置、审核规则、群内命令、控制台、模型、邮件和故障排查。 |
+| OPERATIONS-REFERENCE.md | 控制台「操作台」中的操作类型、参数和 QQ 平台限制。 |
+| JUDGE-PROMPT.md | 大模型审核提示词的组成、返回格式和自定义方式。 |
+| OCR.md | 图片文字 OCR 的配置、识别流程、引擎安装和使用限制。 |
+| OCR-LICENSES.md | 可选 OCR 引擎及其依赖的许可证信息。 |
+| MARKDOWN-GUIDE.md | 通过操作台发送 QQ Markdown 消息的格式和平台限制。 |
+| MARKDOWN-EXAMPLES.md | Markdown 消息的示例及功能验证记录。 |
+| PAGINATION-v0.74.0.md | 违规、原始记录和动作证据页面的总量统计、分页设计与快速切页处理。 |
+| PLATFORM-CAPABILITY.md | QQ 开放平台的消息、群管理接口和审核能力范围调研。文中包含调研日期，平台行为请以 QQ 官方当前文档为准。 |
+| ASTRBOT-VERIFIED.md | AstrBot 事件、平台接口和插件页面机制的源码核验记录，带有核验日期。 |
+| SYSTEM-ARCHITECTURE.md | N-Guard 消息处理、模块分层、配置、存储和安全设计的实现架构说明。文档标注了其版本基准。 |
+| CODE-WALKTHROUGH.md | 面向开发者的源码目录、模块职责和消息处理流程导览，文档标注了版本基准。 |
 
 版本改动记录见 [CHANGELOG.md](CHANGELOG.md)。
