@@ -73,7 +73,7 @@
 ## 2. 分层与依赖方向
 
 ```
-        core/            领域层（纯逻辑，不认识任何框架）
+        core/            领域层（业务逻辑不认识框架；core/log.py 统一使用 AstrBot logger）
           ▲
           │ 只依赖抽象（core/ports.py）
           │
@@ -86,16 +86,16 @@
 
 | 层 | 可以依赖 | **禁止**依赖 |
 | :--- | :--- | :--- |
-| `core/` | 标准库 + `core/` 内部 | `infra/` / `features/` / `adapters/` / **`astrbot`** |
+| `core/` | 标准库 + `core/` 内部；`core/log.py` 可使用 AstrBot logger | `infra/` / `features/` / `adapters/` / 其他 `astrbot` API |
 | `infra/` | 标准库 + `core/ports`（只实现接口） | `features/` |
 | `features/` | `core/` + `infra/` | `adapters/`（要平台能力走端口） |
 | `adapters/` | `core/models` + 平台 SDK | `features/` |
 
 **为什么死守这条**：
-* `core/` 不依赖框架 ⇒ 可以**脱离 AstrBot 单测**（本项目 20 个 e2e 全都不需要跑框架）；
+* 业务领域逻辑不依赖框架，统一日志入口是唯一明确例外；单测用日志替身，不需要启动 AstrBot；
 * 换平台（QQ → 其它）只改 `adapters/` + 加一个端口实现。
 
-> ⚠️ 「`core/` 不许 import `astrbot`」是**静态检查项**，不是口头约定。
+> ⚠️ 静态检查禁止 `core/` 直接依赖 AstrBot API；唯一登记的例外是 `core/log.py` 按 Cloud 审核要求导入官方 logger。
 
 ---
 

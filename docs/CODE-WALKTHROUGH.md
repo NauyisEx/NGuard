@@ -41,8 +41,8 @@
 ### ② 零信任入口 + 端口隔离
 
 * 所有平台数据**只经一个入口**（`core/validator.py`）校验后才进领域层；
-* 领域层（`core/`）**不认识 AstrBot**，一切外部世界走 `core/ports.py` 的端口；
-* `astrbot` 这个 import **只允许**出现在 `infra/` 与 `adapters/`。
+* 领域业务逻辑（`core/`）不直接调用 AstrBot；`core/log.py` 是统一的日志适配入口，按 Cloud 审核要求使用 AstrBot logger；其它外部能力仍走 `core/ports.py` 的端口；
+* `astrbot` import 集中在 `infra/`、`adapters/` 和统一日志入口 `core/log.py`；业务逻辑模块不直接依赖 AstrBot。
 
 ### ③ 文件 400 行预算：膨胀就拆，不抬预算
 
@@ -64,7 +64,7 @@ core/rules/llm.py     → llm_compose.py / llm_parse.py / llm_prompt.py / llm_sp
 ```
 astrbot_plugin_n_guard/
 ├── main.py                    插件入口：装配功能 → 注册路由 → 启动自检
-├── core/          领域层：纯逻辑，零平台依赖（不认识 astrbot）
+├── core/          领域层：业务逻辑不依赖平台；core/log.py 统一适配 AstrBot logger
 ├── infra/         基础设施：存储 / 平台调用 / 媒体 / 模型 / 邮件
 ├── features/      功能装配：把 core+infra 组装成可插拔的 FeatureSpec
 ├── adapters/      平台适配：QQ 官方 API 的翻译层（唯一允许碰 astrbot 的地方之一）
@@ -384,7 +384,7 @@ core/dispatch.py             责任链：这条消息该走哪条通道？
 | # | 不变量 | 在哪实现 | 破坏了会怎样 |
 | :-: | :--- | :--- | :--- |
 | 1 | 平台数据**只经 validator 进领域** | `core/validator.py` | 不可信数据直达决策 ⇒ 误判/注入 |
-| 2 | `core/` **不 import astrbot** | 全靠约定 + 静态检查 | 无法单测、无法换平台 |
+| 2 | `core/` 业务模块不 import astrbot；`core/log.py` 是唯一登记的 logger 入口 | `_phash_lab/static_check.py` K 项及明确白名单 | 框架依赖扩散到业务代码 |
 | 3 | 阶段之间**只经 ReviewContext** | `core/context.py` | 阶段耦合，无法插拔 |
 | 4 | 模型/邮件**不得抛异常**出端口 | `infra/llm.py`、`infra/notifier.py` | 一次网络抖动打断审核 |
 | 5 | **外层超时 ≥ 内层超时** | `core/stage_budgets.py` | 内层还没跑完就被外层掐断 ⇒ 永远失败 |

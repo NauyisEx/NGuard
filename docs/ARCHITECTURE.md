@@ -35,7 +35,7 @@
 
 ### 不变量（违反即视为设计错误）
 
-- **I1 领域层零平台依赖**：`core/` 不得 import AstrBot / botpy / 任何平台 SDK。
+- **I1 领域逻辑零平台依赖**：`core/` 除统一日志入口 `core/log.py` 按 AstrBot Cloud 审核要求导入 logger 外，不得 import AstrBot / botpy / 任何平台 SDK。
 - **I2 输入校验**。原始入站消息通过 `Gate` 集中校验。各模块仍需检查依赖返回、持久化旧数据与调用参数的类型、范围、时序及失败状态。
 - **I3 禁止静默 return**：任何"不处理 / 跳过 / 放过"的路径必须带原因计数。
 - **I4 阶段之间不互相调用**：只通过不可变的 `ReviewContext` 传递数据。
@@ -374,8 +374,8 @@ class FeatureRegistry:
 
 > ⚠️ **独立评审修正（2026-10-02，2026-10-18 再次更正）**：本节 8 条纪律里，**真正被机器
 > 强制**的目前只有下面这些（逐条都能指出判据在哪个脚本里）：
-> * **领域层零平台依赖** —— `_phash_lab/static_check.py` 的 **K 项**（扫 `ast.walk`，
->   覆盖函数内惰性导入；白名单为空且会打印；反证见 `_phash_lab/falsify_layer_imports.py`）；
+> * **领域逻辑零平台依赖** —— `_phash_lab/static_check.py` 的 **K 项**（扫 `ast.walk`，
+>   覆盖函数内惰性导入；AstrBot logger 的统一入口按原因登记且会打印；反证见 `_phash_lab/falsify_layer_imports.py`）；
 > * **禁止裸 except** —— 同上的 cleaner 检查（`check_cleaners`）；
 > * **阶段顺序 / 动作顺序 / 分发器优先级唯一性** —— `_phash_lab/` 下的契约脚本。
 >
