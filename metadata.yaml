@@ -13,7 +13,7 @@ desc: >-
 
  #大模型语义审核 #qq群管 #q群管家 #黑名单 #群管理 #群聊审核
 
-version: v0.78.2
+version: v0.78.3
 author: Nauyis
 repo: "https://github.com/NauyisEx/NGuard"
 support_platforms:
