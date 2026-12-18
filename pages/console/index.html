@@ -732,16 +732,8 @@
       </main>
       </div>
     </div>
-    <!-- ⚠️ `?v=` **必须跟随版本号**（`core/version.py` 的 `__version__`）。
-         为什么：AstrBot 的插件页面是静态文件，浏览器会按 URL 缓存 `app.js`。
-         没有这个查询串时，**插件升级后用户可能仍在用缓存里的旧前端** ——
-         于是"后端改了、界面没改"，用户看到的是老按钮、老字段、老文案，
-         报上来的现象与后端代码完全对不上（2026-10-05 就栽在这里：
-         v0.45.0 新增了「引用回复」按钮，而用户仍用旧 JS，只能手填那个
-         **不产生引用效果**的字段，于是"改了还是没引用"）。
-
-         这条约定由 `_phash_lab/static_check.py` 的检查 F 守着 ——
-         忘了同步会让检查变红，不依赖"记得改"。 -->
-    <script src="./app.js?v=0.78.1"></script>
+    <!-- Keep this asset cache key synchronized with metadata.yaml by running
+         `py -3 tools/sync_version.py` after adding the release entry to CHANGELOG.md. -->
+    <script src="./app.js?v=0.78.4"></script>
   </body>
 </html>

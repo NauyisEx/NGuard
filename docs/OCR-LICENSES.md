@@ -1,47 +1,25 @@
-# OCR 第三方组件许可证（v0.71.0）
+# OCR 引擎及依赖许可证说明
 
-> 本文件是交付说明；**发布包/镜像必须同时附带各许可证全文**。
-> 版本以 `requirements-ocr.txt` 的锁定值为准；升级引擎时必须重新核对。
+N-Guard 基础发行包不包含 OCR 引擎。用户在控制台选择引擎后，插件会从已配置的 Python 包索引下载对应软件包。引擎依赖和版本由当前发行包中的安装配置指定：
 
-## RapidOCR / ONNX Runtime
+| 引擎 | 当前配置的软件包 | 上游声明的许可证 |
+| --- | --- | --- |
+| RapidOCR | `rapidocr==3.10.0`、`onnxruntime==1.31.1` | RapidOCR 为 Apache-2.0，ONNX Runtime 为 MIT。RapidOCR 项目另有模型来源及模型许可说明。 |
+| PaddleOCR | `paddleocr==3.7.0`、`paddlepaddle==3.3.1` | PaddleOCR 和 PaddlePaddle 上游声明为 Apache-2.0。具体模型权重和下载来源以对应上游说明为准。 |
+| Tesseract | `tesserocr==2.12.0` | `tesserocr` Python 封装为 MIT。预编译 wheel 包含的 Tesseract 和 Leptonica 各自适用其上游许可证。Tesseract 为 Apache-2.0，Leptonica 为 BSD 系列许可证。 |
 
-- RapidOCR：Apache License 2.0。
-- RapidOCR 随包分发的 PP-OCR 模型来自 PaddleOCR 上游，Apache License 2.0；
-  模型权重的版权归百度及 PaddleOCR 相关权利人，RapidOCR 不拥有上游模型所有权。
-- 二次分发要求（RapidOCR 模型许可声明原文摘要）：
-  1. 提供完整 Apache 2.0 许可证副本；
-  2. 对模型文件做过修改时显著标注修改记录；
-  3. 保留上游版权、专利、商标及归属声明；
-  4. 上游若含 NOTICE，完整保留。
-- 模型来源与哈希以 RapidOCR 官方 `model_licenses` 文档 / 发布时锁定版本为准：
-  <https://rapidai.github.io/RapidOCRDocs/main/model_licenses/>
-- ONNX Runtime：MIT License。
+Tesseract 使用的 `chi_sim` 和 `eng` 语言数据由 `tessdata_fast` 项目提供，该项目声明使用 Apache-2.0。RapidOCR 注册的 OCR 模型也应依据其当前模型许可证和来源说明核对。
 
-## PaddleOCR / PaddlePaddle
+## 上游许可证与来源
 
-- PaddleOCR / PaddlePaddle：Apache License 2.0。
-- 具体模型（检测/识别/方向）逐个核对 PaddleOCR 官方 model card；本项目使用
-  锁定版本的官方模型，模型版权归百度及 PaddleOCR 权利人。
-- 二次分发同样需要 Apache 2.0 许可证副本、归属声明与修改标注（如有）。
+- [RapidOCR 源码许可证](https://github.com/RapidAI/RapidOCR/blob/main/LICENSE)
+- [RapidOCR 模型许可和归属说明](https://github.com/RapidAI/RapidOCR/blob/main/python/MODEL_LICENSES.md)
+- [ONNX Runtime 许可证](https://github.com/microsoft/onnxruntime/blob/main/LICENSE)
+- [PaddleOCR 许可证](https://github.com/PaddlePaddle/PaddleOCR/blob/main/LICENSE)
+- [PaddlePaddle 许可证](https://github.com/PaddlePaddle/Paddle/blob/develop/LICENSE)
+- [tesserocr 项目与许可证信息](https://pypi.org/project/tesserocr/2.12.0/)
+- [Tesseract 许可证说明](https://github.com/tesseract-ocr/tesseract#license)
+- [Leptonica 上游许可证](https://github.com/DanBloomberg/leptonica/blob/master/README.md)
+- [tessdata_fast 许可证](https://github.com/tesseract-ocr/tessdata_fast/blob/main/LICENSE)
 
-## Tesseract / Leptonica / tessdata
-
-- `tesserocr`：Apache License 2.0（Python wrapper）。
-- `tesserocr` 的预编译轮子内置 Tesseract（Apache License 2.0）与
-  Leptonica（BSD-2-Clause）；随包/镜像分发时保留相应版权与许可证文本。
-- `tessdata_fast` 的 `chi_sim.traineddata` / `eng.traineddata` 来自
-  <https://github.com/tesseract-ocr/tessdata_fast>，其仓库 LICENSE 为 Apache License 2.0；
-  N-Guard 首次使用时自动下载固定 commit 的文件并用 Git blob SHA-1 校验。
-- 不使用 Tesseract/Google 商标暗示背书。
-
-## 传递依赖（按锁定版本生成清单）
-
-典型包括：OpenCV（Apache-2.0）、NumPy（BSD-3-Clause）、Pillow（HPND）、
-pyclipper（MIT）、Shapely（BSD-3-Clause）、six（MIT）等。
-发布前用 `pip-licenses`/人工清单生成 `THIRD_PARTY_LICENSES`，随 OCR 包和 Docker 镜像携带。
-
-## 商标与免责
-
-Apache 2.0 不授予 RapidOCR、百度、PaddleOCR、Tesseract、Google 的商品名/商标使用权；
-只可客观描述来源，不得暗示官方背书。所有识别结果按“现状”提供，不承诺 100% 准确；
-OCR 只作为本地文字词表的辅助通道，最终处置由用户配置的词表决定。
+OCR 引擎安装时还会安装其传递依赖。本文只列出直接组件及主要模型数据的许可证摘要，不构成完整的依赖清单。若重新分发 OCR 引擎、模型或依赖，请随实际分发内容提供相应许可证和归属声明，并按所选版本重新核对上游要求。N-Guard 项目名称和说明不代表上述项目的官方背书。

@@ -14,18 +14,13 @@
 (function () {
   "use strict";
 
-  /* ★ 前端自己的版本号。
-   *
-   * ⚠️ **必须与 `core/version.py` 的 `__version__` 一致**，由
-   * `_phash_lab/static_check.py` 的检查 F 守着（连同 index.html 的 `?v=`）——
-   * 忘了同步会变红，不依赖"记得改"。
-   *
-   * 它存在的唯一理由：**让"我在跑哪一版前端"变成一个看得见的数字**。
-   * 插件升级后浏览器可能仍在跑缓存的旧 JS，那时用户看到的是旧界面，
-   * 描述的现象与后端代码完全对不上 —— 排查方向从一开始就是错的。
-   * 总览页会把它与后端版本并列显示，不一致就醒目报警。
+  /* The asset cache key carries the front-end version. It is synchronized from
+   * metadata.yaml by tools/sync_version.py, so the UI compares the loaded
+   * asset version with the backend version without maintaining another value.
    */
-  var APP_VERSION = "0.78.1";
+  var appScriptUrl = document.currentScript ? document.currentScript.src : "";
+  var appVersionMatch = appScriptUrl.match(/[?&]v=([^&]+)/);
+  var APP_VERSION = appVersionMatch ? decodeURIComponent(appVersionMatch[1]) : "";
 
   var bridgeRef = null;
   var activeView = "";
