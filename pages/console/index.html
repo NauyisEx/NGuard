@@ -357,6 +357,18 @@
       .overview-metric-value strong { font-size:22px; line-height:1.2; font-variant-numeric:tabular-nums; }
       .overview-metric-value span,.overview-metric-note { color:var(--muted); font-size:10px; }
       .overview-metric-note { margin-top:4px; min-height:15px; }
+      #view-admin-audit .admin-audit-filter-actions { margin-top:16px; }
+      #view-admin-audit .admin-audit-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; }
+      #view-admin-audit .admin-audit-summary-card { min-width:0; background:var(--panel); }
+      #view-admin-audit .admin-audit-trend-card { background:var(--panel); }
+      .admin-audit-group-filter { display:grid; gap:8px; min-width:0; }
+      .admin-audit-trend { display:grid; align-items:stretch; gap:5px; height:auto; }
+      .admin-audit-trend-item { display:flex; min-width:0; height:108px; flex-direction:column;
+        align-items:center; justify-content:flex-end; gap:5px; }
+      .admin-audit-trend-bar { width:100%; min-height:2px; background:var(--accent);
+        border-radius:3px 3px 0 0; }
+      .admin-audit-trend-label { color:var(--muted); font-size:10px; line-height:1.2;
+        font-variant-numeric:tabular-nums; white-space:nowrap; }
       .overview-incident-table { font-size:12px; }
       .overview-incident-table th { font-size:10px; }
       .overview-incident-time { white-space:nowrap; font-variant-numeric:tabular-nums; }
@@ -643,6 +655,7 @@
         .overview-coverage { width:100%; border-left:0; border-top:1px solid var(--border);
           padding:9px 0 0; min-width:0; }
         .overview-metric-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px 0; }
+        #view-admin-audit .admin-audit-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
         .overview-metric { padding:0 10px; }
         .overview-metric:nth-child(odd) { border-left:0; padding-left:0; }
         .overview-metric:nth-child(even) { border-left:1px solid var(--border); }
@@ -686,6 +699,7 @@
           <button class="tab" id="tab-violations" type="button" role="tab" aria-controls="view-violations" aria-selected="false" data-view="violations">违规记录</button>
           <button class="tab" id="tab-raw" type="button" role="tab" aria-controls="view-raw" aria-selected="false" data-view="raw">原始记录</button>
           <button class="tab" id="tab-evidence" type="button" role="tab" aria-controls="view-evidence" aria-selected="false" data-view="evidence">动作证据</button>
+          <button class="tab" id="tab-admin-audit" type="button" role="tab" aria-controls="view-admin-audit" aria-selected="false" data-view="admin-audit">使用审计</button>
         </div>
         <div class="tab-group">
           <span class="tab-group-label">审核与管理</span>
@@ -712,6 +726,7 @@
         <section class="view" id="view-violations" role="tabpanel"></section>
         <section class="view" id="view-raw" role="tabpanel"></section>
         <section class="view" id="view-evidence" role="tabpanel"></section>
+        <section class="view" id="view-admin-audit" role="tabpanel"></section>
         <!-- 「内容黑名单」：文字与图片是同一类功能（都是"命中什么 → 怎么处置"），
              所以合成一个标签，页内用分段切换。
              ⚠️ 子面板的 id **保持 `view-words` / `view-images` 不变**：
@@ -734,6 +749,6 @@
     </div>
     <!-- Keep this asset cache key synchronized with metadata.yaml by running
          `py -3 tools/sync_version.py` after adding the release entry to CHANGELOG.md. -->
-    <script src="./app.js?v=0.78.5"></script>
+    <script src="./app.js?v=0.79.0"></script>
   </body>
 </html>

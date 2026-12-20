@@ -170,6 +170,22 @@ class CommandContext:
     services: Mapping[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class CommandResult:
+    """Machine-readable command outcome with text rendered for the group.
+
+    Older commands may continue to return plain strings. State-changing commands
+    should return this type so durable audits can distinguish a completed write,
+    a no-op, and a validation or storage failure without parsing user-facing text.
+    ``details`` must contain small, non-secret facts only.
+    """
+
+    text: str
+    status: str = "completed"
+    code: str = "returned"
+    details: Mapping[str, Any] = field(default_factory=dict)
+
+
 @runtime_checkable
 class Command(Protocol):
     """群内命令协议。"""
@@ -213,8 +229,10 @@ class Command(Protocol):
     arg_first_field: bool
     #: 整个参数段允许自由文本（用于以**群名**为参数的绑定类命令）。
     arg_free_text: bool
+    #: 除命令名外**不接受任何 token**（包括数字和提及）。
+    arg_no_arguments: bool
 
-    async def run(self, ctx: CommandContext) -> str:
+    async def run(self, ctx: CommandContext) -> str | CommandResult:
         """执行命令并返回要回复的文本。
 
         **不得抛异常** —— 命令层是用户直接触发的入口，一次异常就会
@@ -339,6 +357,7 @@ def arguments_shaped(text: str, key: str, command: Any) -> bool:
           用于 ``群守卫设置 <字段> <值>``，值可能是任意文本）；
         - 该命令声明**整段自由文本**（``arg_free_text``，用于以**群名**为参数的
           ``群守卫新建绑定`` / ``群守卫撤销绑定``）。
+        - 该命令声明**不接受任何参数**（``arg_no_arguments``，用于不带参数的开关命令）。
     * 任何一个 token 不满足 ⇒ **不是命令** ⇒ 落到审查通道。
 
     ★ 判据的**完备性**由契约测试守着：每条命令的每个 ``examples`` 都必须
@@ -355,6 +374,8 @@ def arguments_shaped(text: str, key: str, command: Any) -> bool:
     tokens = split_argument_tokens(rest.strip())
     if not tokens:
         return True
+    if bool(getattr(command, "arg_no_arguments", False)):
+        return False
 
     words = _norm_set(getattr(command, "arg_words", ()))
     fields = _norm_set(getattr(command, "arg_fields", ()))

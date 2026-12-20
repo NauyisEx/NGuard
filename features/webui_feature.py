@@ -287,8 +287,9 @@ def register_routes(context: Any, services: Mapping[str, Any]) -> int:
     # 入群申请 + 本群管理员（v0.67.0）：读库 / 拉平台 / 同意·拒绝 / 名单保存。
     # ⚠️ 这是面板上**唯一**会真的批人进群的地方 —— 幂等靠库里的 claim，不靠前端。
     from features.webui_join_routes import build_join_handlers
+    from features.webui_admin_audit_routes import build_admin_audit_handlers
 
-    # ⚠️ 这六组路由**一律**经 ``_add_module_routes``：方法从显式登记表取，
+    # ⚠️ 这些模块路由组**一律**经 ``_add_module_routes``：方法从显式登记表取，
     # 未登记就拒绝注册并打 ERROR。**不许**再写
     # ``["POST"] if route.endswith("/run") else ["GET"]`` —— 2026-10-15 的事故
     # 就是它把写操作 ``ops/recover`` 注册成了 GET，前端 apiPost 拿到「未找到该路由」。
@@ -300,8 +301,13 @@ def register_routes(context: Any, services: Mapping[str, Any]) -> int:
         build_member_handlers,
         build_ops_handlers,
         build_join_handlers,
+        build_admin_audit_handlers,
     ):
-        route_services = page_services if _builder is build_raw_handlers else services
+        route_services = (
+            page_services
+            if _builder in (build_raw_handlers, build_admin_audit_handlers)
+            else services
+        )
         _add_module_routes(_add, _builder(route_services), _log)
 
     _log.info("[N-Guard] 面板后端已注册 %d 个路由（前缀 %s）", registered, ROUTE_PREFIX)

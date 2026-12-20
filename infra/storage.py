@@ -30,6 +30,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from core.log import get_logger
 from infra.storage_actions import ActionEvidenceMixin
+from infra.storage_admin_audit import AdminAuditMixin
 # 删除审计（2026-11-02）：记录所有批量删除/清理动作，解决“数据没了但没线索”。
 from infra.storage_deletion_audit import DeletionAuditMixin
 # 断网补判队列（judge_backfill）的读写逻辑在独立模块（本文件已超行数预算）。
@@ -313,6 +314,36 @@ CREATE INDEX IF NOT EXISTS idx_action_evidence_message ON action_evidence (messa
 --: v0.70.0 的逐行相关子查询没有这些索引：violations 会全表扫描，
 --: raw_messages 会按群扫全部消息；表一大就拖住整个 SQLite 连接/锁。
 CREATE INDEX IF NOT EXISTS idx_action_evidence_ts ON action_evidence (ts);
+-- 管理操作审计只保存窄字段和小型结构化结果，消息正文由原始 / 出站记录单独管理。
+CREATE TABLE IF NOT EXISTS admin_audit (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts           REAL    NOT NULL,
+    finished_at  REAL    NOT NULL DEFAULT 0,
+    source       TEXT    NOT NULL DEFAULT '',
+    action_key   TEXT    NOT NULL DEFAULT '',
+    group_ref    TEXT    NOT NULL DEFAULT '',
+    actor_ref    TEXT    NOT NULL DEFAULT '',
+    actor_name   TEXT    NOT NULL DEFAULT '',
+    actor_role   TEXT    NOT NULL DEFAULT '',
+    message_id   TEXT    NOT NULL DEFAULT '',
+    status       TEXT    NOT NULL DEFAULT 'started',
+    result_code  TEXT    NOT NULL DEFAULT '',
+    reply_code   TEXT    NOT NULL DEFAULT '',
+    duration_ms  INTEGER NOT NULL DEFAULT 0,
+    details      TEXT    NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_time_id
+    ON admin_audit (ts DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_group_time
+    ON admin_audit (group_ref, ts DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_action_time
+    ON admin_audit (action_key, ts DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_source_time
+    ON admin_audit (source, ts DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_actor_time
+    ON admin_audit (actor_ref, ts DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_started_time
+    ON admin_audit (ts, id) WHERE status = 'started';
 CREATE INDEX IF NOT EXISTS idx_violations_msg
     ON violations (group_ref, message_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_raw_messages_msg
@@ -635,6 +666,7 @@ CREATE INDEX IF NOT EXISTS idx_deletion_audit_ts ON deletion_audit (ts);
 
 class SqliteStore(
     ActionEvidenceMixin,
+    AdminAuditMixin,
     DeletionAuditMixin,
     GroupAdminMixin,
     JoinRequestMixin,

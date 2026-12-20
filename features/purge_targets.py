@@ -136,18 +136,28 @@ TARGETS: Mapping[str, Mapping[str, Any]] = {
                 "⚠️ **删掉不可恢复** —— 平台不提供按消息 id 反查的接口，"
                 "这是「当时到底发了什么」的唯一记录。",
     },
+    "admin_audit": {
+        "label": "管理操作审计",
+        "where": "数据库",
+        "risk": "中",
+        "scopes": ("older", "all"),
+        "confirm_all": True,
+        "backend": "db",
+        "desc": "群内命令与控制台操作的结果记录，包含群和操作者标识。"
+                "清除后无法再核对历史操作；不会删除其他审计记录或群消息。",
+    },
 }
 
 #: 面板上的分组顺序：先安全后危险。
 _ORDER: tuple[str, ...] = (
     "dedup", "history", "event_dedup", "recent_images",
-    "group_members", "violations", "raw_messages",
+    "group_members", "violations", "admin_audit", "raw_messages",
 )
 
 #: 清除范围。
 SCOPES: Mapping[str, str] = {
     "all": "全部（不可恢复）",
-    "older": "仅保留期之外的（按 advanced.storage_retention_days）",
+    "older": "仅保留期之外的（按该类别设置）",
     "group": "仅指定的一个群",
 }
 

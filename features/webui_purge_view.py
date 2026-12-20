@@ -47,6 +47,8 @@ from infra.storage_purge_stats import read_purge_count, read_purge_snapshot
 _log = get_logger()
 from features.purge_targets import CONFIRM_WORD, SCOPES, TARGETS, _ORDER  # noqa: F401
 
+DEFAULT_ADMIN_AUDIT_RETENTION_DAYS = 180
+
 def _service(services: Mapping[str, Any], name: str) -> Any:
     return services.get(name)
 
@@ -90,6 +92,26 @@ def _retention_cutoff(services: Mapping[str, Any]) -> tuple[float, int]:
     return cutoff, days
 
 
+def _admin_audit_retention_cutoff(services: Mapping[str, Any]) -> tuple[float, int]:
+    """Return the audit-specific expiry boundary used by storage maintenance."""
+    days = DEFAULT_ADMIN_AUDIT_RETENTION_DAYS
+    settings = _service(services, "settings")
+    if settings is not None:
+        try:
+            from core import keys
+
+            candidate = settings.get_int(
+                keys.ADV_ADMIN_AUDIT_RETENTION_DAYS,
+                DEFAULT_ADMIN_AUDIT_RETENTION_DAYS,
+                minimum=1,
+            )
+            if isinstance(candidate, int) and not isinstance(candidate, bool) and candidate >= 1:
+                days = candidate
+        except Exception:
+            days = DEFAULT_ADMIN_AUDIT_RETENTION_DAYS
+    return time.time() - float(days) * 86400.0, days
+
+
 def _cache_counts(services: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     for target, service_name in (
@@ -120,6 +142,7 @@ async def _counts(services: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     """
     out: dict[str, dict[str, Any]] = {}
     cutoff, days = _retention_cutoff(services)
+    admin_audit_cutoff, admin_audit_days = _admin_audit_retention_cutoff(services)
     store = _service(services, "store")
 
     # -- 内存缓存 -----------------------------------------------------------
@@ -185,8 +208,23 @@ async def _counts(services: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
                 folder_m = None
     out["group_members"] = {"total": mtotal, "older": folder_m}
 
+    audit_total: Any = None
+    audit_older: Any = None
+    if store is not None and getattr(store, "ready", False):
+        audit_counter = getattr(store, "count_admin_audit", None)
+        if callable(audit_counter):
+            try:
+                audit_total = await audit_counter()
+            except Exception:
+                audit_total = None
+            try:
+                audit_older = await audit_counter(until=admin_audit_cutoff)
+            except Exception:
+                audit_older = None
+    out["admin_audit"] = {"total": audit_total, "older": audit_older}
+
     for target in out:
-        out[target]["retention_days"] = days
+        out[target]["retention_days"] = admin_audit_days if target == "admin_audit" else days
     return out
 
 
@@ -232,6 +270,7 @@ async def build_purge_page(
     store = _service(services, "store")
     ready = bool(store is not None and getattr(store, "ready", False))
     cutoff, days = _retention_cutoff(services)
+    admin_audit_cutoff, admin_audit_days = _admin_audit_retention_cutoff(services)
     counts = _cache_counts(services)
     recent_deletions: list[dict[str, Any]] = []
     deletion_audit_total: int | None = None
@@ -245,7 +284,8 @@ async def build_purge_page(
     )
     if has_snapshot:
         snapshot = await read_purge_snapshot(
-            store, cutoff, include_details=details, cancel_event=cancel_event
+            store, cutoff, admin_audit_cutoff=admin_audit_cutoff,
+            include_details=details, cancel_event=cancel_event
         )
         counts.update(snapshot["counts"])
         groups = await _group_options_from_rows(
@@ -283,6 +323,7 @@ async def build_purge_page(
                 "desc": meta["desc"],
                 "total": row.get("total"),
                 "older": row.get("older"),
+                "retention_days": admin_audit_days if target == "admin_audit" else days,
                 "dry_run": row.get("dry_run"),
                 #: 该类别支持哪些范围 —— **读显式声明**，不从 ``where`` 推断
                 #: （2026-10-09：缓存落盘后 where 一改，三个口径全跟着漂）。
@@ -422,6 +463,7 @@ async def _target_count(services: Mapping[str, Any], target: str) -> int | None:
         "violations": "count_violations_filtered",
         "raw_messages": "count_raw_messages",
         "group_members": "count_group_members",
+        "admin_audit": "count_admin_audit",
     }.get(target)
     counter = getattr(store, method_name, None) if method_name else None
     if not callable(counter):
@@ -552,7 +594,37 @@ async def run_purge(
             "error": "存储未就绪", "hint": "没有数据库就无法清理（也没有数据要清）。",
         }
 
-    if target == "violations":
+    if target == "admin_audit":
+        if scope == "all":
+            purger = getattr(store, "clear_admin_audit", None)
+            if not callable(purger):
+                return {
+                    "ok": False, "removed": None, "target": target, "scope": scope,
+                    "error": "当前存储层不支持清空管理操作审计",
+                }
+            try:
+                removed = int(await purger())
+            except Exception as exc:
+                return {
+                    "ok": False, "removed": None, "target": target, "scope": scope,
+                    "error": f"清除失败：{type(exc).__name__}",
+                }
+        else:
+            purger = getattr(store, "purge_admin_audit", None)
+            if not callable(purger):
+                return {
+                    "ok": False, "removed": None, "target": target, "scope": scope,
+                    "error": "当前存储层不支持按保留期清理管理操作审计",
+                }
+            audit_cutoff, _audit_days = _admin_audit_retention_cutoff(services)
+            try:
+                removed = int(await purger(before=audit_cutoff))
+            except Exception as exc:
+                return {
+                    "ok": False, "removed": None, "target": target, "scope": scope,
+                    "error": f"清除失败：{type(exc).__name__}",
+                }
+    elif target == "violations":
         purger = getattr(store, "purge_violations", None)
         if not callable(purger):
             return {

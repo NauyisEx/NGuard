@@ -44,6 +44,8 @@ ROUTE_DESCRIPTIONS: Mapping[str, str] = {
     "words/import_preview": "词表：导入预演（纯只读：将新建/并入几份、新增/重复/非法条数、预计命中）",
     "words/import_apply": "词表：导入落库（默认只并入不删除；replace=true 才替换）",
     "evidence/list": "动作证据：每次处置动作的执行结果（撤回/禁言等；按时间倒序分页，首屏先返回记录）",
+    "admin-audit/page": "使用审计，群内命令与控制台操作按时间范围和条件筛选并使用游标分页",
+    "admin-audit/groups": "使用审计，按历史记录列出或搜索群筛选候选",
     "notify": "通知：SMTP 状态与测试发信",
     "images": "图片哈希黑名单：列表 / 面板上传 / 移除",
     "commands/list": "群内命令：命令清单、触发方式与权限口径（数据来自命令注册表）",

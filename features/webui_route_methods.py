@@ -67,6 +67,8 @@ GET_ROUTES: frozenset[str] = frozenset(
         "violations/count",
         "violations/groups",
         "evidence/count",
+        "admin-audit/page",
+        "admin-audit/groups",
     }
 )
 

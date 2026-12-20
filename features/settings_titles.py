@@ -229,6 +229,7 @@ KEY_TITLES: Mapping[str, str] = {
     # ── 高级：存储与运维 ──────────────────────────────────────────
     "storage_retention_days": "违规记录保留天数",
     "evidence_retention_days": "动作证据保留天数",
+    "admin_audit_retention_days": "使用审计保留天数",
     "maintenance_interval_minutes": "维护任务周期",
     # ── 高级：缓存与去重 ──────────────────────────────────────────
     "dedup_fingerprint_len": "去重指纹长度",

@@ -362,7 +362,18 @@ class NGuardPlugin(Star):
             # （端口取不到 / 回复为空 / 平台拒绝 / 成功），返回结果码供这里计数。
             code = await send_command_reply(port, raw, outcome.command_reply)
             self._count(f"reply_{code}")
+            if outcome.command_audit_id:
+                store = self._assembled.services.get("store") if self._assembled else None
+                updater = getattr(store, "set_admin_audit_reply", None)
+                if callable(updater):
+                    await updater(outcome.command_audit_id, str(code)[:160])
         else:
+            if outcome.command_audit_id:
+                store = self._assembled.services.get("store") if self._assembled else None
+                updater = getattr(store, "set_admin_audit_reply", None)
+                if callable(updater):
+                    reply_code = "not_sent_by_policy" if outcome.unauthorized_recall else "empty"
+                    await updater(outcome.command_audit_id, reply_code)
             #: ★ 打错命令时的提示（2026-10-11 用户要求："给管理员提示，并列出可用命令"）。
             #: ⚠️ 它**只在这里**发生 —— 不走命令通道（那会让消息跳过审查，
             #: 等于把 v0.59.0 刚堵上的绕过通道重新打开）。此时消息已经照常送去审查了。

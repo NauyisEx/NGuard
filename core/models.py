@@ -659,6 +659,9 @@ class PipelineOutcome:
     #: 命令通道的回复文本（非命令消息为空串）。
     command_reply: str = ""
 
+    #: Durable command audit row. The platform reply path fills its delivery code.
+    command_audit_id: int = 0
+
     #: **普通成员发无权限命令**这条路的结果（见 ``DispatchPlan.UNAUTHORIZED_COMMAND``）。
     #: 取值是**如实口径**，不许压成一句"处理了"：
     #:   * ``""``            —— 没走这条路

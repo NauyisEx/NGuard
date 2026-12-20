@@ -31,6 +31,7 @@ _log = get_logger()
 DEFAULT_INTERVAL_MINUTES = 60
 #: 动作证据默认保留天数。与违规/原始消息的 90 天分开：审计证据通常需要留更久。
 DEFAULT_EVIDENCE_RETENTION_DAYS = 180
+DEFAULT_ADMIN_AUDIT_RETENTION_DAYS = 180
 
 #: ★ 覆盖安装兼容：AstrBot 会在同一进程里加载新插件，而旧版 ``core.keys``
 #: 可能是卸载前的缓存模块（没有新键）。模块级直接读 ``keys.ADV_*`` 会
@@ -43,6 +44,7 @@ MAINTENANCE_CONFIG_KEYS: tuple[str, ...] = (
     keys.ADV_MAINTENANCE_INTERVAL_MINUTES,
     keys.ADV_STORAGE_RETENTION_DAYS,
     _EVIDENCE_RETENTION_KEY,
+    keys.ADV_ADMIN_AUDIT_RETENTION_DAYS,
     keys.ADV_MEMBERS_MAX_ROWS,
 )
 
@@ -172,6 +174,39 @@ async def run_maintenance(services: Mapping[str, Any]) -> Mapping[str, int]:
     else:
         result["purged_action_evidence"] = 0
 
+    admin_audit_days = DEFAULT_ADMIN_AUDIT_RETENTION_DAYS
+    if settings is not None:
+        admin_audit_days = settings.get_int(
+            keys.ADV_ADMIN_AUDIT_RETENTION_DAYS,
+            DEFAULT_ADMIN_AUDIT_RETENTION_DAYS,
+            minimum=1,
+        )
+    purge_admin_audit = getattr(store, "purge_admin_audit", None)
+    if callable(purge_admin_audit):
+        try:
+            result["purged_admin_audit"] = int(
+                await purge_admin_audit(
+                    before=time.time() - float(admin_audit_days) * 86400.0
+                )
+            )
+        except Exception as exc:
+            _log.warning("[N-Guard] 清理过期管理操作审计失败（%s）", type(exc).__name__)
+            result["purged_admin_audit"] = -1
+    else:
+        result["purged_admin_audit"] = 0
+
+    interrupt_audit = getattr(store, "interrupt_stale_admin_audit", None)
+    if callable(interrupt_audit):
+        try:
+            result["interrupted_admin_audit"] = int(
+                await interrupt_audit(before=time.time() - 15 * 60)
+            )
+        except Exception as exc:
+            _log.warning("[N-Guard] 收尾未完成管理审计失败（%s）", type(exc).__name__)
+            result["interrupted_admin_audit"] = -1
+    else:
+        result["interrupted_admin_audit"] = 0
+
     # 群成员名录：先把内存待刷落盘（否则清理看不见它们），再按保留期清 + 裁上限。
     #
     # ⚠️ 顺序不能反：**先刷盘再清理**。反过来的话，内存里攒的记录会在
@@ -252,6 +287,8 @@ async def run_maintenance(services: Mapping[str, Any]) -> Mapping[str, int]:
             ("dedup_cache", "purged_dedup_cache", "ttl", {}),
             ("action_evidence", "purged_action_evidence", "retention",
              {"retention_days": int(evidence_days)}),
+            ("admin_audit", "purged_admin_audit", "retention",
+             {"retention_days": int(admin_audit_days)}),
         )
         for target, key, scope, detail in audit_items:
             removed = result.get(key)

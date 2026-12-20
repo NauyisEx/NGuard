@@ -74,12 +74,14 @@ def _read_purge_snapshot(
     store: Any,
     cutoff: float,
     *,
+    admin_audit_cutoff: float,
     include_details: bool,
     cancel_event: Event | None,
 ) -> dict[str, Any]:
     if getattr(store, "ready", False) is not True:
         raise RuntimeError("storage is not ready")
     cutoff = _checked_cutoff(cutoff)
+    admin_audit_cutoff = _checked_cutoff(admin_audit_cutoff)
     with read_snapshot(store, cancel_event=cancel_event) as conn:
         counts: dict[str, dict[str, Any]] = {
             "violations": {
@@ -93,6 +95,10 @@ def _read_purge_snapshot(
             },
             "group_members": {
                 "total": int(conn.execute("SELECT COUNT(*) FROM group_members").fetchone()[0]),
+                "older": None,
+            },
+            "admin_audit": {
+                "total": int(conn.execute("SELECT COUNT(*) FROM admin_audit").fetchone()[0]),
                 "older": None,
             },
         }
@@ -111,6 +117,9 @@ def _read_purge_snapshot(
             ).fetchone()[0])
             counts["group_members"]["older"] = int(conn.execute(
                 "SELECT COUNT(*) FROM group_members WHERE last_seen < ?", (cutoff,)
+            ).fetchone()[0])
+            counts["admin_audit"]["older"] = int(conn.execute(
+                "SELECT COUNT(*) FROM admin_audit WHERE ts < ?", (admin_audit_cutoff,)
             ).fetchone()[0])
 
         violation_groups = _group_rows(
@@ -174,6 +183,7 @@ async def read_purge_snapshot(
     store: Any,
     cutoff: float,
     *,
+    admin_audit_cutoff: float,
     include_details: bool,
     cancel_event: Event | None = None,
 ) -> dict[str, Any]:
@@ -184,6 +194,7 @@ async def read_purge_snapshot(
         _read_purge_snapshot,
         store,
         cutoff,
+        admin_audit_cutoff=admin_audit_cutoff,
         include_details=include_details,
         cancel_event=cancel_event,
     )
@@ -191,7 +202,7 @@ async def read_purge_snapshot(
 
 def _read_purge_count(store: Any, target: str, cancel_event: Event | None) -> int:
     if not isinstance(target, str) or target not in {
-        "violations", "raw_messages", "group_members",
+        "violations", "raw_messages", "group_members", "admin_audit",
     }:
         raise ValueError("unsupported purge target")
     if getattr(store, "ready", False) is not True:
@@ -199,6 +210,8 @@ def _read_purge_count(store: Any, target: str, cancel_event: Event | None) -> in
     with read_snapshot(store, cancel_event=cancel_event) as conn:
         if target == "group_members":
             return int(conn.execute("SELECT COUNT(*) FROM group_members").fetchone()[0])
+        if target == "admin_audit":
+            return int(conn.execute("SELECT COUNT(*) FROM admin_audit").fetchone()[0])
         return count_unfiltered(conn, target)
 
 

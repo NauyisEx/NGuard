@@ -674,6 +674,8 @@ ADV_STORAGE_RETENTION_DAYS = "advanced.storage_retention_days"
 #: 动作执行证据（action_evidence）的保留天数。由维护任务按天清理；
 #: 与违规/原始消息的保留期**分开**：审计证据通常需要留得更久。
 ADV_EVIDENCE_RETENTION_DAYS = "advanced.evidence_retention_days"
+#: 管理命令与操作台审计记录的保留天数。由维护任务分批清理。
+ADV_ADMIN_AUDIT_RETENTION_DAYS = "advanced.admin_audit_retention_days"
 ADV_MAINTENANCE_INTERVAL_MINUTES = "advanced.maintenance_interval_minutes"
 
 #: 单条**原始结构**的体积上限（KB）。防一条超长消息撑爆磁盘。

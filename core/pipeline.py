@@ -26,6 +26,7 @@ from . import keys
 from .commands import (
     PERMISSION_DENIED_HINT,
     SUPER_ADMIN_REQUIRED_HINT,
+    CommandResult,
     CommandContext,
     CommandRegistry,
     is_admin,
@@ -235,12 +236,13 @@ class GuardPipeline:
                     accepted=True, envelope=envelope, plan=plan.value,
                     skip_reason="simulate", diagnostics=dispatch_diag + ("command:skipped:simulate",),
                 )
-            reply = await self._run_command(envelope, policy, now)
+            reply, audit_id = await self._run_command(envelope, policy, now)
             return PipelineOutcome(
                 accepted=True,
                 envelope=envelope,
                 plan=plan.value,
                 command_reply=reply,
+                command_audit_id=audit_id,
             )
 
         if plan is DispatchPlan.UNAUTHORIZED_COMMAND:
@@ -263,12 +265,21 @@ class GuardPipeline:
                     unauthorized_recall="simulate",
                     diagnostics=dispatch_diag + ("unauthorized_recall:skipped:simulate",),
                 )
+            command_name = str(handler or "unmatched")
+            audit_id = await self._begin_command_audit(envelope, command_name)
             recalled = await self._maybe_recall_unauthorized(
                 envelope, platform, now, reason
+            )
+            await self._finish_command_audit(
+                audit_id,
+                status="denied",
+                result_code="permission_denied",
+                details={"recall": recalled},
             )
             return PipelineOutcome(
                 accepted=True, envelope=envelope, plan=plan.value,
                 skip_reason=reason, unauthorized_recall=recalled,
+                command_audit_id=audit_id,
             )
 
         # ---- L4 处理（阶段流水线）------------------------------------------
@@ -418,13 +429,24 @@ class GuardPipeline:
 
     async def _run_command(
         self, envelope: Any, policy: EffectivePolicy, now: float
-    ) -> str:
+    ) -> tuple[str, int]:
         registry = self._commands
         command = registry.match(envelope.text) if registry is not None else None
         if command is None:
-            return ""
+            return "", 0
 
         name = str(getattr(command, "name", ""))
+        audit_id = await self._begin_command_audit(envelope, name)
+
+        async def done(
+            reply: str, *, status: str = "completed", code: str = "returned",
+            details: Mapping[str, Any] | None = None,
+        ) -> tuple[str, int]:
+            await self._finish_command_audit(
+                audit_id, status=status, result_code=code, details=details
+            )
+            return reply, audit_id
+
         #: ★ 先查**超级管理员**这一档（比 admin_only 更高）。
         #: 有权限的普通管理员走到这里**仍然要给出说明** —— 静默拒绝会让他以为"命令坏了"，
         #: 而这条命令是**故意**不给他用的（避免管理员之间无限拉人 / 互相撤销）。
@@ -432,14 +454,20 @@ class GuardPipeline:
             envelope, self._settings
         ):
             self._note_skip(f"command_super_admin_required:{name}")
-            return SUPER_ADMIN_REQUIRED_HINT
+            return await done(
+                SUPER_ADMIN_REQUIRED_HINT,
+                status="denied",
+                code="super_admin_required",
+            )
         if bool(getattr(command, "admin_only", False)) and not is_admin(
             envelope, self._settings, policy
         ):
             self._note_skip(f"command_permission_denied:{name}")
             # 文案是**单一来源常量**（core/commands.PERMISSION_DENIED_HINT）——
             # 主干不许内联长文案，也不许这里与群内帮助各写一份（必然漂移）。
-            return PERMISSION_DENIED_HINT
+            return await done(
+                PERMISSION_DENIED_HINT, status="denied", code="permission_denied"
+            )
 
         ctx = CommandContext(
             envelope=envelope,
@@ -454,11 +482,46 @@ class GuardPipeline:
                 reply = await asyncio.wait_for(reply, timeout=self._command_budget())
         except asyncio.TimeoutError:
             self._note_skip(f"command_timeout:{name}")
-            return "命令执行超时，请稍后重试。"
+            return await done(
+                "命令执行超时，请稍后重试。", status="timeout", code="command_timeout"
+            )
         except Exception as exc:
             self._note_skip(f"command_error:{name}:{type(exc).__name__}")
-            return "命令执行失败，请稍后重试。"
+            return await done(
+                "命令执行失败，请稍后重试。",
+                status="failed",
+                code=f"command_error:{type(exc).__name__}",
+            )
 
+        if isinstance(reply, CommandResult):
+            command_result = reply
+            if not isinstance(command_result.text, str):
+                self._note_skip(f"command_nontext_reply:{name}")
+                return await done("", status="failed", code="nontext_reply")
+            if not command_result.text:
+                self._note_skip(f"command_empty_reply:{name}")
+                return await done("", status="failed", code="empty_reply")
+            final_status = command_result.status
+            if not isinstance(final_status, str) or final_status not in {
+                "completed", "failed", "denied", "timeout", "skipped", "interrupted"
+            }:
+                final_status = "failed"
+            result_code = (
+                command_result.code
+                if isinstance(command_result.code, str) and command_result.code
+                else "invalid_result_code"
+            )
+            details = (
+                command_result.details
+                if isinstance(command_result.details, Mapping)
+                else {}
+            )
+            return await done(
+                command_result.text,
+                status=final_status,
+                code=result_code,
+                details=details,
+            )
         if not isinstance(reply, str):
             # 命令返回了非字符串 —— 以前这里静默变成空回复，群里"毫无反应"，
             # 事后完全没有线索。必须留痕。
@@ -468,7 +531,7 @@ class GuardPipeline:
                 name,
                 type(reply).__name__,
             )
-            return ""
+            return await done("", status="failed", code="nontext_reply")
         if not reply:
             # 命令**命中并执行了**，却什么都不回。用户看到的就是"机器人没反应"，
             # 而这与"命令没命中"在现象上完全一样 —— 不留痕就永远分不清。
@@ -477,8 +540,56 @@ class GuardPipeline:
                 "[N-Guard] 命令「%s」执行了但返回空回复 —— 群里不会有任何反应。",
                 name,
             )
-            return ""
-        return reply
+            return await done("", status="failed", code="empty_reply")
+        return await done(reply, code="handler_returned")
+
+    async def _begin_command_audit(self, envelope: Any, action_key: str) -> int:
+        store = self._services.get("store")
+        method = getattr(store, "begin_admin_audit", None)
+        if not callable(method):
+            return 0
+        role = getattr(envelope, "role", "")
+        role = str(getattr(role, "value", role) or "")
+        try:
+            return int(
+                await method(
+                    source="group_command",
+                    action_key=action_key or "unknown",
+                    group_ref=str(getattr(envelope, "group_ref", "") or ""),
+                    actor_ref=str(getattr(envelope, "sender_ref", "") or ""),
+                    actor_name=str(getattr(envelope, "sender_name", "") or ""),
+                    actor_role=role,
+                    message_id=str(getattr(envelope, "message_id", "") or ""),
+                )
+                or 0
+            )
+        except Exception as exc:
+            _log.warning("[N-Guard] 群内命令审计开始失败（%s）", type(exc).__name__)
+            return 0
+
+    async def _finish_command_audit(
+        self,
+        audit_id: int,
+        *,
+        status: str,
+        result_code: str,
+        details: Mapping[str, Any] | None = None,
+    ) -> None:
+        if audit_id <= 0:
+            return
+        store = self._services.get("store")
+        method = getattr(store, "finish_admin_audit", None)
+        if not callable(method):
+            return
+        try:
+            await method(
+                audit_id,
+                status=status,
+                result_code=result_code[:120],
+                details=details or {},
+            )
+        except Exception as exc:
+            _log.warning("[N-Guard] 群内命令审计结果失败（%s）", type(exc).__name__)
 
     async def _run_stages(
         self,

@@ -1161,6 +1161,15 @@
         "description": "动作执行证据（action_evidence）的保留天数，超期由维护任务自动清理，并写删除审计。",
         "hint": "动作证据记录每次处置动作的结果，是审计依据。保留越久数据库越大、动作证据页越慢；默认 180 天。设置为更长会保留更多审计记录。"
       },
+      "admin_audit_retention_days": {
+        "type": "int",
+        "default": 180,
+        "min": 1,
+        "recommend_max": 3650,
+        "group": "存储与运维",
+        "description": "群内命令与控制台操作审计记录的保留天数，超期后由后台维护任务分批清理。",
+        "hint": "记录包含操作名称、群、操作者标识、结果码和时间，不保存消息正文或发送内容。默认保留 180 天。"
+      },
       "maintenance_interval_minutes": {
         "type": "int",
         "default": 60,

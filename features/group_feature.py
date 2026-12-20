@@ -1,18 +1,11 @@
 """分群策略功能 —— 每个群自己的判定与处置姿态。
 
-**这是"可扩展地基"的实测样本。** 本功能只用了三种公开扩展点：
-
-* ``provide``：自带 ``group_policies`` 服务；
-* ``add_policy_layer``：把一个策略层注入 ``PolicyResolver``；
-* ``add_command``：三条群内管理命令。
-
-``core/`` 与 ``main.py`` **一行未改**。在补上策略层注入通道之前这是做不到的 ——
-那时 ``PolicyLayer`` 协议只有测试在用，生产路径根本走不到。
+本功能提供分群策略服务、策略层、未配置群分发门，以及管理员使用的本群大模型快捷开关。
 
 安全边界
 --------
 * 只有 :data:`infra.grouppolicy.FIELD_SPECS` 白名单里的字段能被覆盖；
-* 三条命令**全部 admin_only**；
+* 群内配置开关命令**全部 admin_only**；
 * 命令**不回显**任何敏感配置（收件人、SMTP 密钥一律不展示）。
 
 真实能力边界（不装作能做的事）
@@ -34,6 +27,7 @@ from core.log import get_logger
 from infra.groupref import UNBOUND_REASON, binding_state, near_miss_refs
 from infra.groupfields import ALLOWED_FIELDS
 from infra.grouppolicy import GroupPolicy, GroupPolicyLayer, describe_fields
+from features.group_llm_commands import DisableGroupLlmCommand, EnableGroupLlmCommand
 
 _log = get_logger()
 
@@ -365,9 +359,9 @@ def install(ctx: FeatureContext) -> None:
     ctx.add_dispatcher(ConfiguredGate(service))
     ctx.on_startup("group_policies", _load_on_startup)
 
-    #: ⚠️ 2026-10-11 起**不再注册群内「设置 / 清除 / 查看」三条命令**（用户要求精简）。
-    #: 本群配置的读写仍在**面板**（「群与绑定」页 + 操作台），能力没有减少，
-    #: 只是不再从群里改配置 —— 那也是最容易被拿来试探权限的入口。
+    #: 只开放常用的大模型审核快捷开关，完整群配置仍由控制台管理。
+    ctx.add_command(DisableGroupLlmCommand())
+    ctx.add_command(EnableGroupLlmCommand())
 
 
 GROUP_FEATURE = FeatureSpec(

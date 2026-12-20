@@ -77,9 +77,9 @@ BATCH_INTERVAL_SECONDS = 1.1
 def audit(op_id: str, group_ref: str, out: Mapping[str, Any]) -> None:
     """每次操作写一条日志。无论成败都写，且带结果码。
 
-    这是**唯一**的事后依据 —— 面板没有独立身份，所以"谁点的"查不到
-    （页面上如实说明了这一点）。正因为只有这一条线索，它必须够用：
-    操作、群、结果、以及失败时的原因。
+    使用审计数据库记录操作名、群和结果码。本日志补充短目标标识与失败说明，
+    便于需要时从插件日志追查具体目标。面板没有独立身份，因此数据库和日志
+    都无法说明具体是哪位控制台用户点击了操作。
     """
     ok = bool(out.get("ok"))
     detail = str(out.get("detail") or "")[:120]
@@ -138,9 +138,8 @@ async def build_ops_page(
         "model_health": model_health(services, group_ref=clean_ref(group_ref)),
         #: ⚠️ 如实说明：面板没有独立身份，审计里查不到"是谁点的"。
         "audit_notice": (
-            "所有操作都会写进插件日志（时间、操作、群、结果）。"
-            "面板**没有独立登录身份** —— 它沿用 AstrBot 控制台的登录，"
-            "所以日志里查不到「是谁点的」，只知道「什么时候做了什么」。"
+            "操作结果会写入「使用审计」并记入插件日志。"
+            "面板**没有独立登录身份**，所以无法区分具体是哪位控制台用户点击了操作。"
         ),
     }
     target = body["group_ref"]
@@ -207,33 +206,67 @@ async def run_op(
     confirm: Any = "",
 ) -> dict[str, Any]:
     """执行一个操作。**永不抛异常**（面板接口不该 500）。"""
-    op = OP_BY_ID.get(str(op_id or ""))
+    raw_op_id = str(op_id or "")
+    op = OP_BY_ID.get(raw_op_id)
+    group = clean_ref(group_ref)
+    store = service_of(services, "store")
+    begin = getattr(store, "begin_admin_audit", None)
+    audit_id = 0
+    if callable(begin):
+        try:
+            audit_id = int(await begin(
+                source="console_operation",
+                action_key=op.op_id if op is not None else raw_op_id or "unknown",
+                group_ref=group,
+            ) or 0)
+        except Exception as exc:
+            _log.warning("[N-Guard] 操作台审计开始失败（%s）", type(exc).__name__)
+
+    async def finish(out: dict[str, Any], operation: str) -> dict[str, Any]:
+        out["group_ref"] = group
+        audit(operation, group, out)
+        if audit_id:
+            finalizer = getattr(store, "finish_admin_audit", None)
+            if callable(finalizer):
+                code = str(out.get("code") or "unknown")[:120]
+                status = "completed" if bool(out.get("ok")) else (
+                    "skipped" if code == CODE_SKIPPED else "failed"
+                )
+                try:
+                    await finalizer(
+                        audit_id, status=status, result_code=code,
+                        details={"ok": bool(out.get("ok"))},
+                    )
+                except Exception as exc:
+                    _log.warning("[N-Guard] 操作台审计结果失败（%s）", type(exc).__name__)
+        out.pop(AUDIT_TARGET_KEY, None)
+        return out
+
     if op is None:
-        return result(str(op_id or ""), ok=False, code=CODE_NOT_SUPPORTED,
-                      detail=f"未知操作：{op_id!r}")
+        return await finish(
+            result(raw_op_id, ok=False, code=CODE_NOT_SUPPORTED,
+                   detail=f"未知操作 {op_id!r}"),
+            raw_op_id or "unknown",
+        )
 
     values = params_of(op, dict(params or {}))
     bad = validate(op, values)
     if bad:
-        return result(op.op_id, ok=False, code=CODE_FAILED, detail=bad)
+        return await finish(result(op.op_id, ok=False, code=CODE_FAILED, detail=bad), op.op_id)
 
-    group = clean_ref(group_ref)
     if op.op_id != "recheck_text" and not group:
-        return result(op.op_id, ok=False, code=CODE_FAILED,
-                      detail="缺少或非法的群标识（只能填平台下发的群 openid）")
+        return await finish(
+            result(op.op_id, ok=False, code=CODE_FAILED,
+                   detail="缺少或非法的群标识（只能填平台下发的群 openid）"),
+            op.op_id,
+        )
 
     guard = _confirm_guard(op, confirm)
     if guard is not None:
-        return guard
+        return await finish(guard, op.op_id)
 
     out = await _execute(services, op, group, values)
-    out["group_ref"] = group
-    audit(op.op_id, group, out)
-    #: ★ ``AUDIT_TARGET_KEY`` **只给日志用**：``audit()`` 读完立刻摘掉，
-    #: 绝不让目标标识随 JSON 回到前端（``ops_run`` 会把整个 ``out`` 交给
-    #: ``json_ok``）。这是"只给日志不给前端"的**唯一**落点。
-    out.pop(AUDIT_TARGET_KEY, None)
-    return out
+    return await finish(out, op.op_id)
 
 
 def _confirm_guard(op: Operation, confirm: Any) -> dict[str, Any] | None:

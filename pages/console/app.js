@@ -6508,7 +6508,7 @@
     if (d.notice) nodes.push(el("div", { class: "privacybar" }, esc(d.notice)));
 
     var scopePanel = uiPanel("清理范围", helpTip(
-      "各类数据支持的清理范围由后端决定。清除全部历史数据需要确认词，缓存清理会让内容重新接受审核。词表、图片黑名单、群策略与绑定请到对应页面管理。",
+      "各类数据支持的清理范围由后端决定。清除全部历史数据需要确认词，缓存清理会让内容重新接受审核。使用审计有独立保留期。词表、图片黑名单、群策略与绑定请到对应页面管理。",
       "查看数据清理说明"));
     scopePanel.body.classList.add("ui-stack");
     var cbox = el("div", { class: "ui-form-grid" });
@@ -6521,7 +6521,7 @@
     cbox.appendChild(confirmField);
     scopePanel.body.appendChild(cbox);
     scopePanel.body.appendChild(el("div", { class: "ui-status-strip" },
-      "当前保留期 · " + esc(d.retention_days) + " 天"));
+      "消息记录保留期 · " + esc(d.retention_days) + " 天；使用审计按独立保留期清理"));
     scopePanel.header.appendChild(viewButton("保留期设置", "settings"));
     nodes.push(scopePanel.panel);
 
@@ -6539,7 +6539,8 @@
       };
       var targetLabels = {
         raw_messages: "原始记录", violations: "违规记录", judge_calls: "判定留痕",
-        group_members: "群成员", dedup_cache: "去重缓存", judge_backfill: "补判队列"
+        group_members: "群成员", dedup_cache: "去重缓存", judge_backfill: "补判队列",
+        admin_audit: "管理操作审计"
       };
       auditPanel.header.appendChild(el("span", { class: "tag" },
         esc(d.deletion_audit_total || 0) + " 条"));
@@ -6608,7 +6609,9 @@
 
       var cnt = "现有 " + fmtCount(it.total);
       var olderCount = purgeInteger(it.older);
-      if (olderCount !== null) cnt += "　|　保留期外 " + olderCount + " 条";
+      var targetRetention = it.target === "admin_audit" && purgeInteger(it.retention_days) !== null
+        ? "（审计保留期 " + purgeInteger(it.retention_days) + " 天）" : "";
+      if (olderCount !== null) cnt += "　|　保留期外 " + olderCount + " 条" + targetRetention;
       else if (shouldLoadDetails) cnt += "　|　保留期外统计中";
       var countNode = el("div", { class: "dcount" }, esc(cnt));
       box.appendChild(countNode);
@@ -6701,7 +6704,9 @@
           if (!countNode) return;
           var countText = "现有 " + fmtCount(item.total);
           var olderCount = purgeInteger(item.older);
-          if (olderCount !== null) countText += "　|　保留期外 " + olderCount + " 条";
+          var targetRetention = item.target === "admin_audit" && purgeInteger(item.retention_days) !== null
+            ? "（审计保留期 " + purgeInteger(item.retention_days) + " 天）" : "";
+          if (olderCount !== null) countText += "　|　保留期外 " + olderCount + " 条" + targetRetention;
           else countText += "　|　保留期外 —";
           countNode.textContent = countText;
           var dryRunTag = dryRunNodes[item.target];
@@ -8075,6 +8080,7 @@
     var form = el("div", { class: "ui-form-grid" });
     body.appendChild(form);
     var inputs = Object.create(null);
+    var sendPickerControls = [];
     //: 「引用哪条消息」的候选刷新器（见下面的 quote_ref 分支）。
     //: 发送成功后统一调一次，让"刚发出去的那条"立刻能被引用。
     var quoteRefreshers = [];
@@ -8107,6 +8113,7 @@
         ? emptyText                                // 选了群但该群还没有记录
         : "（请先在上方「选择群」里选一个群）";      // 还没选群 —— 两种原因必须分开说
       var sel = el("select");
+      sendPickerControls.push(sel);
       sel.setAttribute("aria-label", sp.label + "候选");
       sel.setAttribute("disabled", "disabled");
       sel.appendChild(el("option", { value: "" }, esc(why)));
@@ -8183,6 +8190,7 @@
         }));
 
         var picker = el("select");
+        sendPickerControls.push(picker);
         picker.setAttribute("aria-label", sp.label + "候选");
         var hintEl = el("div", { class: "muted chainempty" });
         // 先在内存里攒齐选项再一次性挂上（顺序可控，且不依赖 insertBefore）。
@@ -8310,6 +8318,7 @@
           });
         });
         var mPicker = el("select");
+        sendPickerControls.push(mPicker);
         mPicker.setAttribute("aria-label", sp.label + "候选");
         mOpts.forEach(function (o) {
           mPicker.appendChild(el("option", { value: o.value }, esc(o.label)));
@@ -8411,6 +8420,19 @@
         });
         if (!opsContextCurrent(actionContext)) return;
         paintOpResult(out, res, op.op_id);
+        var isMessageSend = op.op_id === "send_message" || op.op_id === "send_markdown";
+        if (isMessageSend && res.ok && res.data && res.data.ok) {
+          ["text", "quote_ref", "mention_ref", "reply_to"].forEach(function (key) {
+            if (inputs[key]) inputs[key].value = "";
+          });
+          sendPickerControls.forEach(function (picker) { picker.value = ""; });
+        } else if (isMessageSend && res.ok && res.data && res.data.ok === false) {
+          out.appendChild(el("div", { class: "hint" },
+            "发送失败，正文、引用和凭据已保留。"));
+        } else if (isMessageSend) {
+          out.appendChild(el("div", { class: "hint" },
+            "发送结果未确认，正文、引用和凭据已保留。若群里已经收到消息，请先核对后再重试。"));
+        }
         //: 发成功之后刷新「引用」候选 —— 刚发出去的那条立刻能被引用
         //: （候选的刷新在 quote_ref 分支里注册；失败也不影响这次结果展示）。
         if (res.ok && res.data && res.data.ok) {
@@ -8628,6 +8650,344 @@
     host.appendChild(list);
   }
 
+  var adminAuditState = {
+    initialized: false, since: "", until: "", group_ref: "", source: "",
+    action_key: "", actor_ref: "", status: "", snapshot_id: null,
+    before_ts: null, before_id: null, summary: null
+  };
+  var adminAuditSequence = 0;
+
+  function setAuditGroupOptions(select, rows, selected) {
+    var options = Array.isArray(rows) ? rows : [];
+    select.replaceChildren(el("option", { value: "" }, "全部群"));
+    var seen = Object.create(null);
+    options.forEach(function (item) {
+      if (!item || typeof item.group_ref !== "string" || !item.group_ref ||
+          item.group_ref.length > 512 || seen[item.group_ref]) return;
+      seen[item.group_ref] = true;
+      select.appendChild(el("option", { value: item.group_ref }, item.group_ref));
+    });
+    if (selected && !seen[selected]) {
+      select.appendChild(el("option", { value: selected }, selected + "（当前筛选）"));
+    }
+    select.value = selected || "";
+  }
+
+  function chooseAuditGroup(select, groupRef) {
+    var value = String(groupRef || "");
+    if (!value) { select.value = ""; return; }
+    var found = Array.prototype.some.call(select.options, function (option) {
+      return option.value === value;
+    });
+    if (!found) select.appendChild(el("option", { value: value }, value));
+    select.value = value;
+  }
+
+  function dateInputValue(date) {
+    var year = date.getFullYear();
+    var month = String(date.getMonth() + 1).padStart(2, "0");
+    var day = String(date.getDate()).padStart(2, "0");
+    return year + "-" + month + "-" + day;
+  }
+
+  async function renderAdminAudit(host) {
+    if (activeView && activeView !== "admin-audit") return;
+    host.classList.add("ui-stack");
+    var sequence = ++adminAuditSequence;
+    var generation = navigationGeneration;
+    if (!adminAuditState.initialized) {
+      var now = new Date();
+      adminAuditState.until = dateInputValue(now);
+      adminAuditState.since = dateInputValue(new Date(now.getTime() - 29 * 86400000));
+      adminAuditState.initialized = true;
+    }
+
+    var filterPanel = uiPanel("筛选审计记录");
+    var form = el("div", { class: "ui-form-grid" });
+    var sinceInput = el("input", { type: "date" });
+    sinceInput.value = adminAuditState.since;
+    var untilInput = el("input", { type: "date" });
+    untilInput.value = adminAuditState.until;
+    var groupSearch = el("input", { type: "search", maxlength: "512", placeholder: "搜索历史群标识前缀" });
+    var groupInput = el("select");
+    groupInput.setAttribute("aria-label", "从审计历史中选择群");
+    var groupPicker = el("div", { class: "admin-audit-group-filter" });
+    groupPicker.appendChild(groupSearch);
+    groupPicker.appendChild(groupInput);
+    var groupHint = el("div", { class: "ui-muted" },
+      "候选来自审计记录，不依赖当前绑定；已移除的群仍可筛选。输入群标识开头可搜索较早记录。");
+    var sourceSelect = el("select");
+    sourceSelect.appendChild(el("option", { value: "" }, "全部来源"));
+    sourceSelect.appendChild(el("option", { value: "group_command" }, "群内命令"));
+    sourceSelect.appendChild(el("option", { value: "console_operation" }, "控制台操作"));
+    sourceSelect.value = adminAuditState.source;
+    var actionInput = el("input", { type: "text", maxlength: "120", placeholder: "精确命令名或操作 ID" });
+    actionInput.value = adminAuditState.action_key;
+    var actorInput = el("input", { type: "text", maxlength: "512", placeholder: "群内操作者标识" });
+    actorInput.value = adminAuditState.actor_ref;
+    var statusSelect = el("select");
+    [["", "全部结果"], ["completed", "成功或已返回"], ["failed", "失败"],
+      ["denied", "拒绝"], ["timeout", "超时"], ["skipped", "跳过"],
+      ["started", "处理中"], ["interrupted", "中断"]].forEach(function (entry) {
+      statusSelect.appendChild(el("option", { value: entry[0] }, entry[1]));
+    });
+    statusSelect.value = adminAuditState.status;
+    form.appendChild(uiField("开始日期", sinceInput));
+    form.appendChild(uiField("结束日期", untilInput));
+    var groupField = uiField("群标识", groupPicker);
+    groupField.appendChild(groupHint);
+    form.appendChild(groupField);
+    form.appendChild(uiField("来源", sourceSelect));
+    form.appendChild(uiField("命令或操作", actionInput));
+    form.appendChild(uiField("操作者标识", actorInput));
+    form.appendChild(uiField("结果", statusSelect));
+    var actions = el("div", { class: "ui-actions admin-audit-filter-actions" });
+    var searchBtn = el("button", { class: "btn btn-primary", type: "button" }, "查询");
+    var newestBtn = el("button", { class: "btn", type: "button" }, "回到最新记录");
+    actions.appendChild(searchBtn);
+    actions.appendChild(newestBtn);
+    filterPanel.body.appendChild(form);
+    filterPanel.body.appendChild(actions);
+
+    var groupLookupSequence = 0;
+    var groupLookupTimer = 0;
+    async function loadGroupOptions(prefix) {
+      var lookup = ++groupLookupSequence;
+      groupHint.textContent = prefix ? "正在搜索历史群…" : "正在读取有审计记录的群…";
+      var groupResponse = await call("apiGet", "admin-audit/groups", {
+        prefix: prefix, limit: 100
+      });
+      if (lookup !== groupLookupSequence || !currentRender("admin-audit", generation)) return;
+      if (!groupResponse.ok || !groupResponse.data || !Array.isArray(groupResponse.data.groups)) {
+        groupHint.textContent = "历史群候选读取失败，可重新输入群标识开头搜索。";
+        return;
+      }
+      setAuditGroupOptions(groupInput, groupResponse.data.groups, adminAuditState.group_ref);
+      groupHint.textContent = groupResponse.data.groups.length
+        ? "候选来自审计记录，不依赖当前绑定；已移除的群仍可筛选。"
+        : (prefix ? "没有找到此前有审计记录的群。" : "暂无群命令或控制台操作记录。输入群标识开头可搜索历史记录。");
+    }
+    groupSearch.addEventListener("input", function () {
+      if (groupLookupTimer) clearTimeout(groupLookupTimer);
+      groupLookupTimer = setTimeout(function () {
+        loadGroupOptions(groupSearch.value.trim()).catch(function () {
+          groupHint.textContent = "历史群候选读取失败，可重新输入群标识开头搜索。";
+        });
+      }, 250);
+    });
+    loadGroupOptions("").catch(function () {
+      groupHint.textContent = "历史群候选读取失败，可重新输入群标识开头搜索。";
+    });
+
+    var loading = empty("正在读取使用审计…");
+    host.replaceChildren(filterPanel.panel, loading);
+    var query = {
+      since: adminAuditState.since, until: adminAuditState.until,
+      group_ref: adminAuditState.group_ref, source: adminAuditState.source,
+      action_key: adminAuditState.action_key, actor_ref: adminAuditState.actor_ref,
+      status: adminAuditState.status, limit: 50,
+      snapshot_id: adminAuditState.snapshot_id || "",
+      before_ts: adminAuditState.before_ts || "",
+      before_id: adminAuditState.before_id || "",
+      include_summary: adminAuditState.summary ? "0" : "1"
+    };
+    function resetAndRender() {
+      adminAuditState.since = sinceInput.value;
+      adminAuditState.until = untilInput.value;
+      adminAuditState.group_ref = groupInput.value.trim();
+      adminAuditState.source = sourceSelect.value;
+      adminAuditState.action_key = actionInput.value.trim();
+      adminAuditState.actor_ref = actorInput.value.trim();
+      adminAuditState.status = statusSelect.value;
+      adminAuditState.snapshot_id = null;
+      adminAuditState.before_ts = null;
+      adminAuditState.before_id = null;
+      adminAuditState.summary = null;
+      renderAdminAudit(host);
+    }
+    searchBtn.addEventListener("click", resetAndRender);
+    newestBtn.addEventListener("click", function () {
+      adminAuditState.snapshot_id = null;
+      adminAuditState.before_ts = null;
+      adminAuditState.before_id = null;
+      adminAuditState.summary = null;
+      renderAdminAudit(host);
+    });
+    var response = await call("apiGet", "admin-audit/page", query);
+    if (sequence !== adminAuditSequence || !currentRender("admin-audit", generation) || response.cancelled) return;
+    if (!response.ok) {
+      host.replaceChildren(filterPanel.panel, empty(response.message || "读取使用审计失败"));
+      return;
+    }
+    var data = response.data && typeof response.data === "object" ? response.data : {};
+    if (data.ready === false) {
+      host.replaceChildren(filterPanel.panel, empty(data.message || "审计读取暂时不可用，请稍后重试。"));
+      return;
+    }
+    var rows = Array.isArray(data.rows) ? data.rows.slice(0, 50) : [];
+    adminAuditState.snapshot_id = safeSnapshot(data.snapshot_id);
+    if (data.summary && typeof data.summary === "object") adminAuditState.summary = data.summary;
+    var nodes = [filterPanel.panel];
+    if (adminAuditState.summary) {
+      var summary = adminAuditState.summary;
+      var metrics = el("div", { class: "overview-metric-grid" });
+      metrics.classList.add("admin-audit-metrics");
+      [
+        ["记录总数", summary.total],
+        ["成功或已返回", summary.completed],
+        ["失败、超时或中断", summary.failed], ["拒绝", summary.denied],
+        ["跳过", summary.skipped], ["处理中", summary.started]
+      ].forEach(function (item) {
+        var card = el("div", { class: "card" });
+        card.classList.add("admin-audit-summary-card");
+        card.appendChild(el("div", { class: "muted" }, item[0]));
+        card.appendChild(el("strong", null, String(Number(item[1] || 0))));
+        metrics.appendChild(card);
+      });
+      nodes.push(metrics);
+
+      var tops = el("div", { class: "ui-form-grid" });
+      [
+        ["常用命令和操作", summary.top_actions],
+        ["记录最多的群", summary.top_groups],
+        ["活跃操作者", summary.top_actors]
+      ].forEach(function (pair) {
+        var card = el("div", { class: "card" });
+        card.classList.add("admin-audit-summary-card");
+        card.appendChild(el("strong", null, pair[0]));
+        var list = Array.isArray(pair[1]) ? pair[1].slice(0, 8) : [];
+        if (!list.length) card.appendChild(el("div", { class: "muted" }, "暂无记录"));
+        list.forEach(function (item) {
+          var label = String(item.key || "未指定");
+          var quickFilter = el("button", {
+            class: "btn btn-sm", type: "button", style: "justify-content:flex-start;text-align:left"
+          }, esc(label.length > 40 ? label.slice(0, 40) + "…" : label) +
+            "　" + Number(item.count || 0) + " 次");
+          quickFilter.title = "按此项筛选审计记录";
+          quickFilter.addEventListener("click", function () {
+            if (pair[0] === "记录最多的群") chooseAuditGroup(groupInput, label);
+            else if (pair[0] === "常用命令和操作") actionInput.value = label;
+            else actorInput.value = label;
+            resetAndRender();
+          });
+          card.appendChild(quickFilter);
+        });
+        tops.appendChild(card);
+      });
+      nodes.push(tops);
+      var daily = Array.isArray(summary.daily) ? summary.daily.slice(-30) : [];
+      if (daily.length) {
+        var trendCard = el("div", { class: "card" });
+        trendCard.classList.add("admin-audit-trend-card", "admin-audit-summary-card");
+        trendCard.appendChild(el("strong", null, "每日操作趋势"));
+        trendCard.appendChild(el("div", { class: "muted" }, "按服务器本地日期汇总当前筛选结果，柱条下方标注日期。"));
+        var trendScroll = el("div", { class: "table-scroll" });
+        var chart = el("div", { class: "admin-audit-trend", role: "img", "aria-label": "每日审计记录数量趋势" });
+        chart.style.gridTemplateColumns = "repeat(" + daily.length + ", minmax(30px, 1fr))";
+        chart.style.minWidth = Math.max(360, daily.length * 36) + "px";
+        var peak = daily.reduce(function (maximum, item) {
+          return Math.max(maximum, Number(item.count || 0));
+        }, 0) || 1;
+        daily.forEach(function (item) {
+          var count = Math.max(0, Number(item.count || 0));
+          var bar = el("div", { class: "admin-audit-trend-bar" });
+          bar.style.height = Math.max(2, Math.round(count / peak * 72)) + "px";
+          var day = String(item.day || "");
+          var dayItem = el("div", { class: "admin-audit-trend-item" });
+          var dayLabel = day.length >= 10 ? day.slice(5).replace("-", "/") : day;
+          dayItem.title = day + " · " + count + " 条";
+          dayItem.setAttribute("aria-label", day + " " + count + " 条");
+          dayItem.appendChild(bar);
+          dayItem.appendChild(el("span", { class: "admin-audit-trend-label", "aria-hidden": "true" }, dayLabel));
+          chart.appendChild(dayItem);
+        });
+        trendScroll.appendChild(chart);
+        trendCard.appendChild(trendScroll);
+        nodes.push(trendCard);
+      }
+      nodes.push(el("div", { class: "hint" },
+        "统计范围为当前日期与筛选条件。群命令记录处理器返回状态，控制台操作记录执行结果，命令回复投递结果单独记录。"));
+    }
+
+    if (!rows.length) {
+      nodes.push(empty("当前条件下没有审计记录。"));
+    } else {
+      var table = el("table");
+      table.appendChild(el("thead", null,
+        "<tr><th>时间</th><th>来源</th><th>操作</th><th>群</th><th>操作者</th><th>命令消息 ID</th><th>结果</th><th>耗时</th><th>回执</th></tr>"));
+      var body = el("tbody");
+      var sourceLabels = { group_command: "群内命令", console_operation: "控制台操作" };
+      var statusLabels = {
+        completed: "成功或已返回", failed: "失败", denied: "拒绝", timeout: "超时",
+        skipped: "跳过", started: "处理中", interrupted: "中断"
+      };
+      var roleLabels = { owner: "群主", admin: "管理员", member: "成员", unknown: "未知" };
+      rows.forEach(function (item) {
+        if (!item || typeof item !== "object") return;
+        var tr = el("tr");
+        var details = item.details && typeof item.details === "object" ? item.details : {};
+        tr.appendChild(el("td", null, esc(fmtTime(item.ts))));
+        tr.appendChild(el("td", null, esc(sourceLabels[item.source] || item.source || "未知")));
+        tr.appendChild(el("td", null, esc(item.action_key || "未知")));
+        tr.appendChild(el("td", null, item.group_ref
+          ? '<code class="copiable" title="点击复制完整标识">' + esc(item.group_ref) + "</code>"
+          : '<span class="muted">—</span>'));
+        tr.appendChild(el("td", null, item.actor_name
+          ? esc(item.actor_name) + (item.actor_ref ? "<br><code>" + esc(item.actor_ref) + "</code>" : "") +
+            (item.actor_role ? '<br><span class="tag">' + esc(roleLabels[item.actor_role] || item.actor_role) + "</span>" : "")
+          : (item.actor_ref
+            ? "<code>" + esc(item.actor_ref) + "</code>" +
+              (item.actor_role ? '<br><span class="tag">' + esc(roleLabels[item.actor_role] || item.actor_role) + "</span>" : "")
+            : '<span class="muted">未提供</span>')));
+        tr.appendChild(el("td", null, item.message_id
+          ? '<code class="copiable" title="点击复制完整消息 ID">' + esc(item.message_id) + "</code>"
+          : '<span class="muted">—</span>'));
+        var outcomeNotes = [];
+        if (typeof details.after === "boolean") {
+          outcomeNotes.push("本群大模型 " + (details.after ? "开启" : "关闭"));
+          if (typeof details.effective_after === "boolean") {
+            outcomeNotes.push("当前" + (details.effective_after ? "生效" : "未生效"));
+          }
+        }
+        if (typeof details.recall === "string" && details.recall) {
+          outcomeNotes.push("无权限命令撤回 " + details.recall);
+        }
+        var resultCell = el("td");
+        resultCell.innerHTML = esc(statusLabels[item.status] || item.status || "未知") +
+          (item.result_code ? "<br><code>" + esc(item.result_code) + "</code>" : "") +
+          (outcomeNotes.length
+            ? '<div class="muted">' + outcomeNotes.map(esc).join("<br>") + "</div>"
+            : "");
+        tr.appendChild(resultCell);
+        tr.appendChild(el("td", null, String(Math.max(0, Number(item.duration_ms || 0))) + " ms"));
+        var replyLabel = item.source === "console_operation" ? "—"
+          : (item.reply_code || (item.status === "started" ? "执行中" : "未记录"));
+        tr.appendChild(el("td", null, esc(replyLabel)));
+        body.appendChild(tr);
+      });
+      table.appendChild(body);
+      var scroll = el("div", { class: "table-scroll" });
+      scroll.appendChild(table);
+      nodes.push(scroll);
+    }
+    var pager = el("div", { class: "ui-actions" });
+    var olderBtn = el("button", { class: "btn", type: "button" }, "更早记录");
+    olderBtn.disabled = data.has_more !== true || !rows.length;
+    pager.appendChild(olderBtn);
+    pager.appendChild(el("span", { class: "muted" },
+      rows.length ? ("本页 " + rows.length + " 条，最多返回 50 条") : "固定时间范围内没有记录"));
+    nodes.push(pager);
+    host.replaceChildren.apply(host, nodes);
+
+    olderBtn.addEventListener("click", function () {
+      if (!data.has_more || !rows.length) return;
+      var last = rows[rows.length - 1];
+      adminAuditState.before_ts = last.ts;
+      adminAuditState.before_id = last.id;
+      renderAdminAudit(host);
+    });
+  }
+
   var RENDERERS = {
     overview: renderOverview, groups: renderGroups, violations: renderViolations,
     raw: renderRaw,
@@ -8637,7 +8997,8 @@
     blacklist: renderBlacklist, words: renderWords, images: renderImages,
     commands: renderCommands,
     settings: renderSettings, notify: renderNotify, selftest: renderSelftest,
-    purge: renderPurge, ops: renderOps, evidence: renderEvidence
+    purge: renderPurge, ops: renderOps, evidence: renderEvidence,
+    "admin-audit": renderAdminAudit
   };
   var PAGE_META = {
     overview: ["总览", "运行状态与待处理事项", ""],
@@ -8648,6 +9009,8 @@
     violations: ["违规记录", "查看判定结果和处置状态", ""],
     raw: ["原始记录", "查看收到的消息及审核留痕", ""],
     evidence: ["动作证据", "核对撤回、禁言等操作结果", ""],
+    "admin-audit": ["使用审计", "汇总群内命令与控制台操作记录",
+      "记录按固定时间范围查询，每页最多 50 条。列表不读取或保存命令正文和发送消息内容。"],
     blacklist: ["内容黑名单", "管理文字规则与图片黑名单", ""],
     members: ["群成员", "查看近期发言成员及其角色观测记录",
       "成员名录按近期收到的群消息积累，不代表完整群名单。角色是最近观测值，页面会标出观测时间。"],
