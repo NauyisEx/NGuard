@@ -28,6 +28,7 @@ class AdminAuditReadMixin:
         self,
         *,
         prefix: str = "",
+        include_group_ref: str = "",
         limit: int = 100,
         cancel_event: Any = None,
     ) -> list[dict[str, Any]] | None:
@@ -36,12 +37,13 @@ class AdminAuditReadMixin:
             return None
         try:
             token = _bounded_text(prefix, "prefix", 512)
+            selected = _bounded_text(include_group_ref, "include_group_ref", 512)
             if isinstance(limit, bool):
                 raise ValueError("limit must be an integer")
             count = max(1, min(200, int(limit)))
             escaped = token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             return await asyncio.to_thread(
-                self._list_admin_audit_groups, escaped, count, cancel_event
+                self._list_admin_audit_groups, escaped, selected, count, cancel_event
             )
         except (ReadCancelled, ReadBudgetExceeded):
             raise
@@ -52,7 +54,7 @@ class AdminAuditReadMixin:
             return None
 
     def _list_admin_audit_groups(
-        self, escaped_prefix: str, limit: int, cancel_event: Any
+        self, escaped_prefix: str, include_group_ref: str, limit: int, cancel_event: Any
     ) -> list[dict[str, Any]]:
         with read_snapshot(self, cancel_event=cancel_event) as conn:
             clauses = ["group_ref <> ''"]
@@ -61,14 +63,33 @@ class AdminAuditReadMixin:
                 clauses.append("group_ref LIKE ? ESCAPE '\\'")
                 params.append(escaped_prefix + "%")
             rows = conn.execute(
-                "SELECT group_ref, MAX(ts) AS last_seen FROM admin_audit "
-                "INDEXED BY idx_admin_audit_group_time WHERE "
+                "WITH recent_groups AS ("
+                " SELECT group_ref, MAX(ts) AS last_seen FROM admin_audit "
+                " INDEXED BY idx_admin_audit_group_time WHERE "
                 + " AND ".join(clauses)
-                + " GROUP BY group_ref ORDER BY last_seen DESC, group_ref LIMIT ?",
-                (*params, limit),
+                + " GROUP BY group_ref ORDER BY CASE WHEN group_ref=? THEN 0 ELSE 1 END,"
+                " last_seen DESC, group_ref LIMIT ?"
+                ") SELECT recent.group_ref, recent.last_seen,"
+                " COALESCE(NULLIF((SELECT binding.label FROM group_bindings AS binding"
+                " WHERE binding.group_ref=recent.group_ref AND binding.status='bound'"
+                " AND binding.label<>'' ORDER BY binding.bound_at DESC,"
+                " binding.created_at DESC, binding.code_hash DESC LIMIT 1), ''),"
+                " NULLIF((SELECT historical.label FROM group_bindings AS historical"
+                " WHERE historical.group_ref=recent.group_ref AND historical.label<>''"
+                " ORDER BY historical.created_at DESC, historical.code_hash DESC LIMIT 1), ''), '') AS label,"
+                " COALESCE(NULLIF(meta.name, ''), '') AS name"
+                " FROM recent_groups AS recent"
+                " LEFT JOIN group_meta AS meta ON meta.group_ref=recent.group_ref"
+                " ORDER BY recent.last_seen DESC, recent.group_ref",
+                (*params, include_group_ref, limit),
             ).fetchall()
         return [
-            {"group_ref": str(row[0] or ""), "last_seen": float(row[1] or 0)}
+            {
+                "group_ref": str(row[0] or ""),
+                "last_seen": float(row[1] or 0),
+                "label": str(row[2] or ""),
+                "name": str(row[3] or ""),
+            }
             for row in rows
         ]
 
@@ -174,7 +195,17 @@ class AdminAuditReadMixin:
             fetched = conn.execute(
                 "SELECT id, ts, finished_at, source, action_key, group_ref, actor_ref,"
                 " actor_name, actor_role, message_id, status, result_code, reply_code,"
-                " duration_ms, details FROM admin_audit WHERE " + where
+                " duration_ms, details,"
+                " COALESCE(NULLIF((SELECT binding.label FROM group_bindings AS binding"
+                " WHERE binding.group_ref=admin_audit.group_ref AND binding.status='bound'"
+                " AND binding.label<>'' ORDER BY binding.bound_at DESC,"
+                " binding.created_at DESC, binding.code_hash DESC LIMIT 1), ''),"
+                " NULLIF((SELECT historical.label FROM group_bindings AS historical"
+                " WHERE historical.group_ref=admin_audit.group_ref AND historical.label<>''"
+                " ORDER BY historical.created_at DESC, historical.code_hash DESC LIMIT 1), ''), '') AS group_label,"
+                " COALESCE(NULLIF((SELECT meta.name FROM group_meta AS meta"
+                " WHERE meta.group_ref=admin_audit.group_ref), ''), '') AS group_name"
+                " FROM admin_audit WHERE " + where
                 + " ORDER BY ts DESC, id DESC LIMIT ?",
                 (*page_params, limit + 1),
             ).fetchall()
@@ -204,16 +235,6 @@ class AdminAuditReadMixin:
                 tuple(summary_params),
             ).fetchone()
 
-            def top_values(column: str) -> list[dict[str, Any]]:
-                nonempty = f" AND {column} != ''" if column in {"group_ref", "actor_ref"} else ""
-                result = conn.execute(
-                    f"SELECT {column}, COUNT(*) AS n FROM admin_audit WHERE "
-                    + summary_where + nonempty
-                    + f" GROUP BY {column} ORDER BY n DESC, {column} LIMIT 8",
-                    tuple(summary_params),
-                ).fetchall()
-                return [{"key": str(row[0] or ""), "count": int(row[1] or 0)} for row in result]
-
             daily_rows = conn.execute(
                 "SELECT strftime('%Y-%m-%d', ts, 'unixepoch', 'localtime') AS day, COUNT(*)"
                 " FROM admin_audit WHERE " + summary_where
@@ -227,9 +248,6 @@ class AdminAuditReadMixin:
                 "denied": int(counts[3] or 0),
                 "skipped": int(counts[4] or 0),
                 "started": int(counts[5] or 0),
-                "top_actions": top_values("action_key"),
-                "top_groups": top_values("group_ref"),
-                "top_actors": top_values("actor_ref"),
                 "daily": [{"day": str(row[0] or ""), "count": int(row[1] or 0)} for row in daily_rows],
             }
         return {
@@ -262,6 +280,8 @@ class AdminAuditReadMixin:
             "reply_code": str(row[12] or ""),
             "duration_ms": int(row[13] or 0),
             "details": details if isinstance(details, dict) else {},
+            "group_label": str(row[15] or ""),
+            "group_name": str(row[16] or ""),
         }
 
 

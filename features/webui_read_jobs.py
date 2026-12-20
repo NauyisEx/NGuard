@@ -171,6 +171,38 @@ class WebReadJobs:
             job.task.cancel()
         return True
 
+    async def cancel_and_wait(self, request_id: str) -> bool:
+        """Cancel one read and wait until it has left the bounded read queue.
+
+        SQLite cancellation is cooperative. A running worker needs to observe
+        its progress callback and close its private connection before releasing
+        the semaphore, so an HTTP cancellation acknowledgment alone cannot be
+        used as a barrier before starting another expensive page read.
+        """
+
+        request_id = checked_request_id(request_id)
+        self._prune_cancelled()
+        job = self._jobs.get(request_id)
+        if job is None:
+            self._cancelled[request_id] = time.monotonic()
+            self._cancelled.move_to_end(request_id)
+            self._prune_cancelled()
+            return False
+
+        job.event.set()
+        if job.state == "queued" and not job.task.done():
+            job.task.cancel()
+        try:
+            await asyncio.shield(job.task)
+        except asyncio.CancelledError:
+            if not job.task.cancelled():
+                raise
+        except Exception:
+            # Cancelled reads can finish through their route's normal error
+            # envelope. The task is still done, so its worker slot is free.
+            pass
+        return True
+
 
 async def run_read_request(
     jobs: WebReadJobs | None,

@@ -72,6 +72,9 @@ def build_admin_audit_handlers(
         limit = kw.get("limit")
         if limit in (None, ""):
             limit = get_param("limit", 100)
+        include_group_ref = kw.get("include_group_ref")
+        if include_group_ref in (None, ""):
+            include_group_ref = get_param("include_group_ref", "")
 
         async def work(cancel_event: Any) -> Any:
             store = services.get("store")
@@ -79,7 +82,10 @@ def build_admin_audit_handlers(
             if not callable(lister):
                 return None
             return await lister(
-                prefix=str(prefix or ""), limit=limit, cancel_event=cancel_event
+                prefix=str(prefix or ""),
+                include_group_ref=str(include_group_ref or ""),
+                limit=limit,
+                cancel_event=cancel_event,
             )
 
         try:

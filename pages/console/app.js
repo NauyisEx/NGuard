@@ -28,7 +28,9 @@
   var readRequestSequence = 0;
   var activeReadRequests = {};
   var latestReadByRoute = {};
+  var pendingReadByRoute = {};
   var queuedReadCancellations = [];
+  var pendingReadCancellations = [];
   var readCancelTimer = null;
 
   function newReadRequestId() {
@@ -46,19 +48,40 @@
 
   function flushReadCancellations() {
     readCancelTimer = null;
-    var bridge = getBridge();
-    if (!bridge || typeof bridge.apiPost !== "function" || !queuedReadCancellations.length) {
-      queuedReadCancellations = [];
-      return;
-    }
     var batch = queuedReadCancellations.splice(0, 32);
-    try {
-      Promise.resolve(bridge.apiPost("ui/read/cancel", { request_ids: batch }))
-        .catch(function () { /* 取消通知失败时仍靠页面代次阻止过期回包显示。 */ });
-    } catch (_e) { /* 用户切页不应因取消端点异常而中断。 */ }
+    if (batch.length) {
+      var bridge = getBridge();
+      if (bridge && typeof bridge.apiPost === "function") {
+        var cancellation;
+        try {
+          cancellation = Promise.resolve(bridge.apiPost("ui/read/cancel", { request_ids: batch }))
+            .catch(function () { /* 失败时仍靠页面代次阻止过期回包显示。 */ });
+        } catch (_e) {
+          cancellation = Promise.resolve();
+        }
+        var trackedCancellation;
+        trackedCancellation = cancellation.then(function () {
+          var index = pendingReadCancellations.indexOf(trackedCancellation);
+          if (index >= 0) pendingReadCancellations.splice(index, 1);
+        });
+        pendingReadCancellations.push(trackedCancellation);
+      }
+    }
     if (queuedReadCancellations.length) {
       readCancelTimer = setTimeout(flushReadCancellations, 0);
     }
+    return Promise.all(pendingReadCancellations.slice());
+  }
+
+  function flushQueuedReadCancellations() {
+    while (queuedReadCancellations.length) {
+      if (readCancelTimer !== null) {
+        clearTimeout(readCancelTimer);
+        readCancelTimer = null;
+      }
+      flushReadCancellations();
+    }
+    return Promise.all(pendingReadCancellations.slice());
   }
 
   function invalidateReadRequest(requestId) {
@@ -94,17 +117,40 @@
 
   /* ── 统一请求：把 bridge 的两种返回形态都归一成 {ok, data, message} ── */
   async function call(method, route, payload) {
+    var readGeneration = method === "apiGet" ? navigationGeneration : null;
+    var readToken = null;
+    var requestPayload = payload;
+    if (method === "apiGet") {
+      // Some routes have a server-side cancellation manager and some older or
+      // lightweight routes do not. Cancel the former, then wait for the prior
+      // bridge call to settle on every route before issuing another DB read.
+      // This also closes the race where two renders reach this function in the
+      // same turn while each is waiting at the cancellation barrier.
+      while (true) {
+        var previousId = latestReadByRoute[route];
+        if (previousId) invalidateReadRequest(previousId);
+        var previousRead = pendingReadByRoute[route] || Promise.resolve();
+        await Promise.all([flushQueuedReadCancellations(), previousRead]);
+        if (navigationGeneration !== readGeneration)
+          return { ok: false, cancelled: true, message: "读取已取消" };
+        if (!latestReadByRoute[route]) break;
+      }
+    }
     var bridge = getBridge();
     if (!bridge || typeof bridge[method] !== "function") {
       return { ok: false, message: "页面桥接未就绪（请刷新页面）" };
     }
-    var readToken = null;
-    var requestPayload = payload;
     if (method === "apiGet") {
-      var previousId = latestReadByRoute[route];
-      if (previousId) invalidateReadRequest(previousId);
       var requestId = newReadRequestId();
-      readToken = { id: requestId, route: route, generation: navigationGeneration };
+      readToken = { id: requestId, route: route, generation: readGeneration };
+      var finishRead;
+      var readDone = new Promise(function (resolve) {
+        finishRead = function () {
+          if (pendingReadByRoute[route] === readDone) delete pendingReadByRoute[route];
+          resolve();
+        };
+      });
+      pendingReadByRoute[route] = readDone;
       activeReadRequests[requestId] = readToken;
       latestReadByRoute[route] = requestId;
       requestPayload = {};
@@ -122,9 +168,13 @@
         var stillCurrent = activeReadRequests[readToken.id] === readToken &&
           latestReadByRoute[route] === readToken.id &&
           navigationGeneration === readToken.generation;
-        if (!stillCurrent) return { ok: false, cancelled: true, message: "读取已取消" };
+        if (!stillCurrent) {
+          finishRead();
+          return { ok: false, cancelled: true, message: "读取已取消" };
+        }
         delete activeReadRequests[readToken.id];
         if (latestReadByRoute[route] === readToken.id) delete latestReadByRoute[route];
+        finishRead();
       }
       return { ok: false, message: "请求异常：" + (e && e.message ? e.message : e) };
     }
@@ -134,7 +184,11 @@
         navigationGeneration === readToken.generation;
       if (activeReadRequests[readToken.id] === readToken) delete activeReadRequests[readToken.id];
       if (latestReadByRoute[route] === readToken.id) delete latestReadByRoute[route];
-      if (!accepted) return { ok: false, cancelled: true, message: "读取已取消" };
+      if (!accepted) {
+        finishRead();
+        return { ok: false, cancelled: true, message: "读取已取消" };
+      }
+      finishRead();
     }
     // 框架信封：{status:"ok"|"error", message, data}
     var body = res && res.data !== undefined ? res.data : res;
@@ -8665,22 +8719,25 @@
       if (!item || typeof item.group_ref !== "string" || !item.group_ref ||
           item.group_ref.length > 512 || seen[item.group_ref]) return;
       seen[item.group_ref] = true;
-      select.appendChild(el("option", { value: item.group_ref }, item.group_ref));
+      var label = String(item.label || "").trim();
+      var name = String(item.name || "").trim();
+      var readable = [];
+      if (label) readable.push(label);
+      if (name && name !== label) readable.push(name);
+      var optionText = readable.length
+        ? readable.join(" / ") + " · " + item.group_ref
+        : item.group_ref;
+      var option = el("option", { value: item.group_ref });
+      option.textContent = optionText;
+      option.title = item.group_ref;
+      select.appendChild(option);
     });
     if (selected && !seen[selected]) {
-      select.appendChild(el("option", { value: selected }, selected + "（当前筛选）"));
+      var selectedOption = el("option", { value: selected });
+      selectedOption.textContent = selected + "（当前筛选）";
+      select.appendChild(selectedOption);
     }
     select.value = selected || "";
-  }
-
-  function chooseAuditGroup(select, groupRef) {
-    var value = String(groupRef || "");
-    if (!value) { select.value = ""; return; }
-    var found = Array.prototype.some.call(select.options, function (option) {
-      return option.value === value;
-    });
-    if (!found) select.appendChild(el("option", { value: value }, value));
-    select.value = value;
   }
 
   function dateInputValue(date) {
@@ -8715,7 +8772,7 @@
     groupPicker.appendChild(groupSearch);
     groupPicker.appendChild(groupInput);
     var groupHint = el("div", { class: "ui-muted" },
-      "候选来自审计记录，不依赖当前绑定；已移除的群仍可筛选。输入群标识开头可搜索较早记录。");
+      "优先显示群备注，其次显示平台群名，并附完整标识。已移除绑定但仍有审计记录的群也可选。");
     var sourceSelect = el("select");
     sourceSelect.appendChild(el("option", { value: "" }, "全部来源"));
     sourceSelect.appendChild(el("option", { value: "group_command" }, "群内命令"));
@@ -8743,9 +8800,9 @@
     form.appendChild(uiField("结果", statusSelect));
     var actions = el("div", { class: "ui-actions admin-audit-filter-actions" });
     var searchBtn = el("button", { class: "btn btn-primary", type: "button" }, "查询");
-    var newestBtn = el("button", { class: "btn", type: "button" }, "回到最新记录");
+    var resetBtn = el("button", { class: "btn", type: "button" }, "重置筛选");
     actions.appendChild(searchBtn);
-    actions.appendChild(newestBtn);
+    actions.appendChild(resetBtn);
     filterPanel.body.appendChild(form);
     filterPanel.body.appendChild(actions);
 
@@ -8753,9 +8810,10 @@
     var groupLookupTimer = 0;
     async function loadGroupOptions(prefix) {
       var lookup = ++groupLookupSequence;
+      if (!currentRender("admin-audit", generation)) return;
       groupHint.textContent = prefix ? "正在搜索历史群…" : "正在读取有审计记录的群…";
       var groupResponse = await call("apiGet", "admin-audit/groups", {
-        prefix: prefix, limit: 100
+        prefix: prefix, include_group_ref: adminAuditState.group_ref, limit: 100
       });
       if (lookup !== groupLookupSequence || !currentRender("admin-audit", generation)) return;
       if (!groupResponse.ok || !groupResponse.data || !Array.isArray(groupResponse.data.groups)) {
@@ -8764,7 +8822,7 @@
       }
       setAuditGroupOptions(groupInput, groupResponse.data.groups, adminAuditState.group_ref);
       groupHint.textContent = groupResponse.data.groups.length
-        ? "候选来自审计记录，不依赖当前绑定；已移除的群仍可筛选。"
+        ? "群备注优先，其次为平台群名；已移除绑定但仍有审计记录的群也可选。"
         : (prefix ? "没有找到此前有审计记录的群。" : "暂无群命令或控制台操作记录。输入群标识开头可搜索历史记录。");
     }
     groupSearch.addEventListener("input", function () {
@@ -8806,7 +8864,26 @@
       renderAdminAudit(host);
     }
     searchBtn.addEventListener("click", resetAndRender);
-    newestBtn.addEventListener("click", function () {
+    resetBtn.addEventListener("click", function () {
+      var now = new Date();
+      var resetSince = dateInputValue(new Date(now.getTime() - 29 * 86400000));
+      var resetUntil = dateInputValue(now);
+      sinceInput.value = resetSince;
+      untilInput.value = resetUntil;
+      groupSearch.value = "";
+      groupInput.value = "";
+      sourceSelect.value = "";
+      actionInput.value = "";
+      actorInput.value = "";
+      statusSelect.value = "";
+      adminAuditState.initialized = true;
+      adminAuditState.since = resetSince;
+      adminAuditState.until = resetUntil;
+      adminAuditState.group_ref = "";
+      adminAuditState.source = "";
+      adminAuditState.action_key = "";
+      adminAuditState.actor_ref = "";
+      adminAuditState.status = "";
       adminAuditState.snapshot_id = null;
       adminAuditState.before_ts = null;
       adminAuditState.before_id = null;
@@ -8846,35 +8923,6 @@
       });
       nodes.push(metrics);
 
-      var tops = el("div", { class: "ui-form-grid" });
-      [
-        ["常用命令和操作", summary.top_actions],
-        ["记录最多的群", summary.top_groups],
-        ["活跃操作者", summary.top_actors]
-      ].forEach(function (pair) {
-        var card = el("div", { class: "card" });
-        card.classList.add("admin-audit-summary-card");
-        card.appendChild(el("strong", null, pair[0]));
-        var list = Array.isArray(pair[1]) ? pair[1].slice(0, 8) : [];
-        if (!list.length) card.appendChild(el("div", { class: "muted" }, "暂无记录"));
-        list.forEach(function (item) {
-          var label = String(item.key || "未指定");
-          var quickFilter = el("button", {
-            class: "btn btn-sm", type: "button", style: "justify-content:flex-start;text-align:left"
-          }, esc(label.length > 40 ? label.slice(0, 40) + "…" : label) +
-            "　" + Number(item.count || 0) + " 次");
-          quickFilter.title = "按此项筛选审计记录";
-          quickFilter.addEventListener("click", function () {
-            if (pair[0] === "记录最多的群") chooseAuditGroup(groupInput, label);
-            else if (pair[0] === "常用命令和操作") actionInput.value = label;
-            else actorInput.value = label;
-            resetAndRender();
-          });
-          card.appendChild(quickFilter);
-        });
-        tops.appendChild(card);
-      });
-      nodes.push(tops);
       var daily = Array.isArray(summary.daily) ? summary.daily.slice(-30) : [];
       if (daily.length) {
         var trendCard = el("div", { class: "card" });
@@ -8926,11 +8974,17 @@
         if (!item || typeof item !== "object") return;
         var tr = el("tr");
         var details = item.details && typeof item.details === "object" ? item.details : {};
+        var groupReadable = [];
+        if (item.group_label) groupReadable.push(String(item.group_label));
+        if (item.group_name && String(item.group_name) !== String(item.group_label || "")) {
+          groupReadable.push(String(item.group_name));
+        }
         tr.appendChild(el("td", null, esc(fmtTime(item.ts))));
         tr.appendChild(el("td", null, esc(sourceLabels[item.source] || item.source || "未知")));
         tr.appendChild(el("td", null, esc(item.action_key || "未知")));
         tr.appendChild(el("td", null, item.group_ref
-          ? '<code class="copiable" title="点击复制完整标识">' + esc(item.group_ref) + "</code>"
+          ? (groupReadable.length ? esc(groupReadable.join(" / ")) + "<br>" : "") +
+            '<code class="copiable" title="点击复制完整标识">' + esc(item.group_ref) + "</code>"
           : '<span class="muted">—</span>'));
         tr.appendChild(el("td", null, item.actor_name
           ? esc(item.actor_name) + (item.actor_ref ? "<br><code>" + esc(item.actor_ref) + "</code>" : "") +
@@ -9037,6 +9091,28 @@
 
   var loaded = {};
 
+  function resetPagedReadState(view) {
+    var state = view === "raw" ? rawState
+      : (view === "violations" ? vioState
+        : (view === "evidence" ? evState : null));
+    if (state) {
+      state.offset = 0;
+      state.snapshot_id = null;
+      state.known_count = null;
+      state.before_id = null;
+      state.after_id = null;
+      state.has_older = false;
+      state.has_newer = false;
+      state.busy = false;
+    }
+    if (view === "admin-audit") {
+      adminAuditState.snapshot_id = null;
+      adminAuditState.before_ts = null;
+      adminAuditState.before_id = null;
+      adminAuditState.summary = null;
+    }
+  }
+
   function activate(view, force) {
     //: 兼容老视图名：`words` / `images` 已于 2026-10-22 合并进「内容黑名单」。
     //: 老书签、`refreshAll` 的旧状态、以及几支按 `activate("words")` 写的探针
@@ -9045,7 +9121,9 @@
     if (view === "words" || view === "images") { sub = view; view = "blacklist"; }
     if (!RENDERERS[view]) return;
     if (!force && activeView === view && Object.keys(activeReadRequests).length) return;
+    if (force || activeView !== view) resetPagedReadState(view);
     invalidateAllReads();
+    flushQueuedReadCancellations();
     stopJoinPoll();
     clearRawLoadingTimer();
     navigationGeneration += 1;
@@ -9140,12 +9218,6 @@
     document.getElementById("refreshAll").addEventListener("click", function () {
       var active = document.querySelector('.tab[aria-selected="true"]');
       var view = active ? active.dataset.view : "overview";
-      var state = view === "raw" ? rawState : (view === "violations" ? vioState : (view === "evidence" ? evState : null));
-      if (state) {
-        state.offset = 0; state.snapshot_id = null; state.known_count = null;
-        state.before_id = null; state.after_id = null;
-        state.has_older = false; state.has_newer = false; state.busy = false;
-      }
       activate(view, true);
     });
     var initialView = String(window.location && window.location.hash || "").replace(/^#/, "");

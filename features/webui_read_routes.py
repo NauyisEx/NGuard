@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from features.webui_io import json_err, json_ok, json_body, merge_payload
@@ -29,7 +30,13 @@ def build_read_cancel_handler(jobs: WebReadJobs):
         # De-duplicate without changing order. Cancellation is idempotent and
         # the manager bounds its remembered pre-arrival cancellations.
         unique = list(dict.fromkeys(ids))
-        active = sum(1 for item in unique if jobs.cancel(item))
+        # Set cancellation flags concurrently, then acknowledge only after
+        # workers have left their slots. The next page read can then start
+        # without stacking behind stale database work.
+        results = await asyncio.gather(
+            *(jobs.cancel_and_wait(item) for item in unique)
+        )
+        active = sum(1 for item in results if item)
         return json_ok({"requested": len(unique), "active": active})
 
     return cancel_reads
