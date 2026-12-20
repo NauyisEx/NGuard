@@ -2,7 +2,7 @@
 
 **面向 QQ 官方机器人（QQ 开放平台）的群聊内容审核与管理插件。** N-Guard 组合本地文字规则、图片感知哈希、可选 OCR 与大模型审核，支持按群设置审核策略和处置方式，并在控制台查看处理记录。
 
-当前发行版本为 **v0.79.0**，支持 AstrBot 的 QQ 官方机器人 WebSocket（`qq_official`，**4.24.2 及以上**）和 Webhook（`qq_official_webhook`，**4.25.5 及以上**）。
+当前发行版本为 **v0.79.1**，支持 AstrBot 的 QQ 官方机器人 WebSocket（`qq_official`，**4.24.2 及以上**）和 Webhook（`qq_official_webhook`，**4.25.5 及以上**）。
 
 ## 功能
 
