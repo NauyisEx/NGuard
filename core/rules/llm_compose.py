@@ -16,7 +16,7 @@
   ``judge_system_prompt``（全局兜底 → 内置默认），见 :func:`_criteria`。
 
 **两段在送审时拼接**，顺序为：
-框架段（安全规则 → 输出格式 → 字段说明）→〔上下文 / 从严〕→ 判定要求段 → 结尾提醒。
+框架段（安全规则 → 输出格式 → 字段说明）→〔上下文〕→ 判定要求段 → 结尾提醒。
 
 为什么要拆开（用户 2026-10-04 原话）：
 
@@ -44,7 +44,6 @@ from .. import keys
 from .llm_spec import (
     CONTEXT_SUFFIX,
     DEFAULT_SYSTEM_PROMPT,
-    ESCALATION_SUFFIX,
     FIELD_GUIDE,
     OUTPUT_FORMAT,
     SECURITY_REMINDER,
@@ -119,14 +118,13 @@ def _system_prompt(
     *,
     policy: Any = None,
     with_context: bool = False,
-    escalated: bool = False,
 ) -> str:
     """拼出送给大模型的系统提示词 —— **顺序固定**（有测试用 index() 断言）。
 
     顺序（2026-10-04 按用户要求收敛为"两段拼接"）：
 
         框架段（安全规则 → 输出格式 → 字段说明）
-        →〔上下文 / 从严〕
+        →〔上下文〕
         → 判定要求段（"你的审核要求"，来自分群配置）
         → 结尾提醒
 
@@ -141,8 +139,6 @@ def _system_prompt(
         # 字段本身（context_violations）已在框架段的 OUTPUT_FORMAT 里 ——
         # 只有「哪几条算参与」的语义随上下文变化，才需要条件追加。
         blocks.append(CONTEXT_SUFFIX)
-    if escalated:
-        blocks.append(ESCALATION_SUFFIX)
 
     blocks.append(_criteria(settings, policy))  # 判定标准：永远在
     blocks.append(SECURITY_REMINDER)  # 结尾最短提醒（首尾呼应）

@@ -416,8 +416,7 @@ async def set_exempt(
         return {
             "ok": False,
             "error": f"免审名单太长（{len(joined)} 字 > {MAX_EXEMPT_CHARS} 字上限）",
-            "hint": "免审名单是一个按群保存的文本字段。请减少人数，"
-                    "或改用「按群免审」以外的办法（例如把整个群设成只上报）。",
+            "hint": "请先移除已离群成员或不再需要免审的成员，再添加新的免审成员。",
         }
 
     added = [t for t in new_list if t not in before]

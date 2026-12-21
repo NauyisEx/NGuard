@@ -31,7 +31,8 @@ import secrets
 import time
 from typing import Any, Mapping, Sequence
 
-from .. import keys
+from .. import keys, review_defaults as defaults
+from ..collect import is_image_only
 from ..models import JudgeVerdict, MessageEnvelope, RuleContext, RuleResult
 from .base import BaseRule, audit_text_of, empty_pass, undecided
 
@@ -52,7 +53,6 @@ from .llm_prompt import (  # noqa: F401
     DEFAULT_PREFIX,
     DEFAULT_SUFFIX,
     DEFAULT_SYSTEM_PROMPT,
-    ESCALATION_SUFFIX,
     FIELD_GUIDE,
     OUTPUT_FORMAT,
     SECURITY_REMINDER,
@@ -82,9 +82,15 @@ class LlmRule(BaseRule):
     default_severity = 7
 
     async def evaluate(self, envelope: MessageEnvelope, ctx: RuleContext) -> RuleResult:
-        # 送审对象是**合成后的文本**（正文 + 卡片 + 引用 + 语音转写）。
-        subject = audit_text_of(envelope, ctx)
-        if not subject or not subject.strip():
+        materials = getattr(ctx, "materials", None) or {}
+        vision_images = tuple(materials.get("vision_images") or ())
+        image_present = has_images(materials, vision_images)
+        subject = audit_text_of(envelope, ctx) or ""
+        # 纯图消息经常没有文件名或正文。能看到图片时照常审核，
+        # 没有可审内容时也不能把图片读取失败当作审核通过。
+        if not vision_images and (not subject.strip() or (image_present and is_image_only(envelope))):
+            if image_present:
+                return undecided(self.name, "没有可供审核的图片或文字")
             return empty_pass(self.name)
 
         llm = _llm_from(ctx)
@@ -97,21 +103,10 @@ class LlmRule(BaseRule):
         # 群配置管辖的字段（提示词 / 判定模型）走策略快照，其余仍看全局配置
         policy_view = getattr(ctx, "policy", None)
         history = _context_from(ctx)
-        # 命中带「告知大模型」的词表 → 切换到「从严」提示词。
-        # 注意：这只影响**判定严格度**，不改判定对象、不改处置逻辑。
-        #
-        # ★ v0.64.0 改：严格度开关**从"全局设置"搬到了词表自己身上** ——
-        # 新模型下词表是实体，每份表自己勾「告知大模型」（`escalate_llm`），
-        # 由匹配阶段写进 `materials["wl_hits"]`。原先这里读的两样东西都失效了：
-        #   * `materials["sensitive_hits"]` —— 新阶段**不再产出**该键；
-        #   * 全局键 `SENSITIVE_ESCALATE_LLM` —— 已列入待删的旧开关。
-        # ⚠️ 若还按旧写法读，就是**静默失效**：用户勾了「告知大模型」却永远不从严。
-        escalated = _escalated_by_wordlist(ctx)
         system_prompt = _system_prompt(
             settings,
             policy=policy_view,
             with_context=bool(history),
-            escalated=escalated,
         )
         timeout = _timeout(settings)
         prefix = _str_setting(settings, keys.ADV_JUDGE_SECURITY_PREFIX, DEFAULT_PREFIX)
@@ -122,13 +117,7 @@ class LlmRule(BaseRule):
         suspect = injection_features(original, ctx)
 
         # 图片：归一化后的 data URI（或原始 URL）+ 缺失披露，都由 vision_prepare 阶段备好
-        materials = getattr(ctx, "materials", None) or {}
-        vision_images = tuple(materials.get("vision_images") or ())
         image_note = str(materials.get("image_disclosure") or "")
-        # 本条消息是否**带图** —— 决定用主判定模型还是专用审图模型。
-        # 判据同时看「真的送出去的图」与「图片槽位」：图下载失败时 vision_images 为空，
-        # 但那条消息仍是图片消息，用审图模型更稳妥。
-        image_present = has_images(materials, vision_images)
 
         prompt = build_judge_prompt(
             judge_text,
@@ -298,39 +287,6 @@ def _note_call(ctx: RuleContext, call: Mapping[str, Any], *, enabled: bool) -> N
         bucket.append(dict(call))
 
 
-def _escalated_by_wordlist(ctx: RuleContext) -> bool:
-    """是否有命中的词表要求「**告知大模型**」（从严审核）。
-
-    数据来源 = 匹配阶段写下的 ``materials["wl_hits"]``（形状见规格 §13.1）：
-    每项带 ``escalate_llm``。**任一份命中表勾了它 ⇒ 本次从严**。
-
-    ⚠️ 刻意**不**兼容旧键（``sensitive_hits`` / 全局 ``SENSITIVE_ESCALATE_LLM``）：
-    留着旧路径就是"同一个效果两处开关"，而旧键在新阶段根本不再产出 ——
-    那只会让"勾了却不生效"更难查。
-    """
-    materials = getattr(ctx, "materials", None)
-    if not isinstance(materials, Mapping):
-        return False
-    hits = materials.get("wl_hits")
-    if not isinstance(hits, (list, tuple)):
-        return False
-    for item in hits:
-        if isinstance(item, Mapping) and item.get("escalate_llm"):
-            return True
-    return False
-
-
-def _hits_from(ctx: RuleContext, name: str) -> tuple[str, ...]:
-    """从采集材料里取命中词（敏感词 / 黑名单词）。取不到返回空元组。"""
-    materials = getattr(ctx, "materials", None)
-    if not isinstance(materials, Mapping):
-        return ()
-    raw = materials.get(name)
-    if not isinstance(raw, (list, tuple)):
-        return ()
-    return tuple(str(item) for item in raw if isinstance(item, str) and item)
-
-
 def _bool_setting(settings: Any, path: str, default: bool) -> bool:
     if settings is None:
         return default
@@ -368,6 +324,6 @@ def _int_setting(settings: Any, path: str, default: int) -> int:
 
 def _timeout(settings: Any) -> float:
     if settings is None:
-        return 12.0
+        return defaults.JUDGE_TIMEOUT
     return settings.get_float(
-        keys.ADV_JUDGE_TIMEOUT_SECONDS, 12.0, minimum=1.0)
+        keys.ADV_JUDGE_TIMEOUT_SECONDS, defaults.JUDGE_TIMEOUT, minimum=1.0)

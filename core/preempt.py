@@ -1,38 +1,7 @@
-"""抢先处置 —— 把"处置型词表命中"的动作提到**判定之前**执行（规格 §12.3 ② / §12.4）。
+"""在本地词表明确命中后提前执行撤回、禁言。
 
-为什么（真实现象，不是推测）
---------------------------
-阶段顺序是 ``collect → judge → decide → act → record``，**撤回在 ``act`` 执行**，
-于是它必须等**整个 judge 跑完**（本地规则 + 一次模型调用）。实测：
-
-===========  ==================
-路径           到达 → 撤回完成
-===========  ==================
-命令「群守卫撤回」  **0.32 秒**
-词表命中          **0.86 秒**（模型慢/超时/走降级链时更久，单次默认 12 秒）
-===========  ==================
-
-命令那条快，是因为它在 ``core/dispatch.py`` 里就转了命令通道、**整条审核链不跑**。
-要治的不是那 0.5 秒，而是"**模型卡住时已确定的撤回一直干等**"。
-
-本模块只做一件事：本地匹配一命中、判定层还没跑，就**先把处置做了**。
-模型判定照常跑；**通知邮件仍等模型结论**（邮件要带模型结论）。
-
-为什么独立成一个阶段，而不是塞进 JobgeStage
-----------------------------------------
-``JudgeStage`` 的超时预算只按"规则"推导（见 ``core/stage_budgets``）。把动作塞进去，
-就要在同一个预算里同时容纳"模型往返"与"平台往返"两种完全不同的耗时，
-而这个项目已经因为"外层比内层紧"出过四次事故（见 ``core/stage_budgets`` 模块文档）。
-独立阶段 ⇒ **各自申报自己的预算**，互不挤压。
-
-⚠️ 与规格 §12.3 的一处**有意偏差**（必须如实记录，不许含糊）
---------------------------------------------------------
-规格写的是"模型判定与撤回**并行**"。本实现是**串行：先撤完、再跑判定**。
-理由：真并行需要把撤回丢进一个 task、让判定先跑，而 ``StagePipeline`` 的超时一旦
-触发，那个 task 会被**取消在半路** —— 撤回是**非幂等**操作，"取消了"意味着
-"撤了没有"变成不确定（本项目纪律：不确定必须如实说成不确定，不能按失败报）。
-串行把不确定性彻底消掉（抢先在**自己的预算内**跑完或超时，判定阶段不受影响），
-而用户体感要的"撤得快"完全一样：**撤回在 0.3 秒级完成，不再等模型**。
+文字和图片同时需要核对时，由最终决策合并命中动作和禁言时长。
+提前执行有独立的超时预算，动作阶段通过执行台账避免重复处置。
 """
 
 from __future__ import annotations
@@ -44,7 +13,7 @@ from . import stage_budgets
 from .actions.base import ActionContext
 from .context import MATERIAL_WL_PREEMPT
 from .decision import (
-    forced_decision,
+    table_decision,
     mute_seconds_for_decision,
     wordlist_summary,
 )
@@ -83,25 +52,8 @@ GATE_NO_DISPOSITION = "no_disposition"
 
 
 def preempt_plan(hits: Sequence[Mapping[str, Any]]) -> tuple[ActionKind, ...]:
-    """从 ``wl_hits``（规格 §13.1）算出**本次可以抢先执行**的动作种类。
-
-    判据 = :func:`core.decision.wordlist_summary` 的 ``force`` 为真，且动作集里
-    至少有一个 :data:`PREEMPT_KINDS` 里的东西。返回顺序**按 :data:`PREEMPT_KINDS`**
-    （确定性 —— 不随命中表的顺序漂移）。
-
-    为什么只认 ``force``（不许含糊）
-    -------------------------------
-    非强制表的处置动作**根本不来自词表** —— ``decide`` 那条路径用的是**群策略**
-    （``config.actions`` / ``punish_*``）。在判定之前就执行它们，等于**替群策略
-    提前动手**（群 ``min_severity`` 还没判、别的规则结论还没出）——那是越权，
-    也是"把'省钱/省时'做成'不按配置干活'"。
-    ⇒ 抢先的依据只能是**用户显式配置的处置依据**：``force=1`` 的命中表。
-
-    纯函数：输入只有 hits ⇒ 可单测、可证伪（不读 policy / settings）。
-    """
+    """仅提前执行命中表勾选、且支持抢先执行的动作。"""
     summary = wordlist_summary(hits)
-    if not summary["force"]:
-        return ()
     wanted = set(summary["actions"])
     return tuple(kind for kind in PREEMPT_KINDS if kind in wanted)
 
@@ -123,9 +75,6 @@ def preempt_gate(
     刻意做成**纯函数**：不读 policy 的属性链（属性由调用方传进来）——
     这样每条拒绝路径都能用一个布尔单独证伪，而不是"某处 getattr 取错了"。
 
-    ⚠️ **闸门照旧**（规格原话）：演练模式 / 只上报 / 分群审核开关关 ⇒
-    **一律不抢先**。抢先只是把动作**提前**，**不改变"这时到底该不该处置"** ——
-    闸门放松就是"演练模式真的撤了消息"，那是本项目绝不能出的形态。
     """
     if selftest:
         return GATE_SELFTEST
@@ -183,24 +132,18 @@ class PreemptStage(ActStage):
     def gate_reason(self, context: Any) -> str:
         """本次抢先是允许（``""``）还是被闸门拒绝（**原因码**）。"""
         policy = getattr(context, "policy", None)
+        # 文字和图片可能同时命中。等待图片规则后合并动作和最长禁言，
+        # 避免先按较短时长禁言，后续又被重复动作防抖拦下。
+        if (self._hits(context) and context.materials.get("image_hashes")
+                and getattr(policy, "image_blacklist_enable", False)):
+            return "pending_image_check"
         return preempt_gate(
             selftest=bool(getattr(context, "selftest", False)),
             #: 模拟模式同样**不抢先**（只跑不执行）——见 :data:`GATE_SIMULATE`。
             simulate=bool(getattr(context, "simulate", False)),
             review_enabled=bool(getattr(policy, "review_enabled", True)),
             dry_run=bool(getattr(policy, "dry_run", False)),
-            #: 「只观察」有**两个来源，都要挡**：
-            #: * ``plan == "observe"`` —— 本群未生效（分发层判的）；
-            #: * ``policy.notify_only`` —— 群被设为「只上报」（机器人不撤不禁，只告知人）。
-            #:   用户 2026-10-13 确认「**只上报管用**」⇒ 抢先**更**不能动手：
-            #:   它比 ``act`` 更早触发，一旦这里漏了，动作会**先于**任何收窄发生。
-            #:   ⚠️ 决策层（``DecisionConfig.allow_disposition``）**也**已经收窄了强制
-            #:   动作集 —— 两处**都要有**：只靠对方等于没有防线（这正是本项目
-            #:   "同一效果两处实现"与"纵深防御"的边界：**判据同源、落点分开**）。
-            observe_only=(
-                str(getattr(context, "plan", "") or "") == "observe"
-                or bool(getattr(policy, "notify_only", False))
-            ),
+            observe_only=str(getattr(context, "plan", "") or "") == "observe",
             plan=preempt_plan(self._hits(context)),
         )
 
@@ -262,7 +205,7 @@ class PreemptStage(ActStage):
         config = decision_config_from_policy(context)
         actx = ActionContext(
             envelope=context.envelope,
-            decision=forced_decision(hits),
+            decision=table_decision(hits),
             platform=context.platform,
             notifier=context.notifier,
             settings=context.settings,

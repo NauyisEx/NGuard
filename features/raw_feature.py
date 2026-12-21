@@ -18,7 +18,7 @@
 ----------
 1. 拿 ``context.raw_payload``（适配层从平台原始事件里原样带出来的整个结构）；
 2. **重新合成一次未截断的送审文本** —— 注意不是复用 ``materials["audit_text"]``：
-   那一份被 ``collect_max_audit_chars`` 截过（默认 8000 字），而复用它就等于
+   那一份被 ``collect_max_audit_chars`` 截过（默认 20000 字），而复用它就等于
    "把刚刚修好的截断问题又搬进数据库"；
 3. 两份一起落进 ``raw_messages``（``infra/storage_raw.py``）；
 4. 把「原始结构文本 + 未截断全文」放进 ``materials``，供告警邮件使用。

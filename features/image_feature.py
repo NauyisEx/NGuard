@@ -1,16 +1,6 @@
-"""图片/表情包哈希黑名单功能。
+"""图片黑名单匹配和视觉送审。
 
-这是用户问得最多的那块：「表情包缓存、拉黑特定表情包怎么做」。
-
-本功能实现的是其中**最有价值、依赖最少**的一半 —— **哈希黑名单**：
-
-* 对消息里的每张图算 ``sha256``，与黑名单比对，命中即判违规并撤回；
-* **不需要视觉模型**，因此可以独立上线（图语义审查是后续阶段的事）；
-* **不需要机器人是群管理员**才能"发现"违规 —— 与 `notify_only` 模式天然配套：
-  没有管理员权限时照样识别 + 通知，由管理员人工处置。
-
-另一半（图片哈希**缓存**，用于省掉重复的视觉模型调用）要等图片语义审查落地后
-才有意义 —— 现在做等于为一个不存在的东西写缓存。**这是刻意的排序，不是遗漏。**
+黑名单和模型共享取图结果，分别遵循各自的启用开关和处理上限。
 
 三段职责
 --------
@@ -49,6 +39,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Mapping
 
+from core import review_defaults as defaults
 from core import keys
 from core.features import FeatureContext, FeatureSpec
 from core.log import get_logger
@@ -60,8 +51,6 @@ from infra import perceptual
 from features.recent_images import remember_recent_image
 from infra.media import (
     MB,
-    DEFAULT_MAX_BYTES,
-    DEFAULT_TIMEOUT,
     UrlMediaFetcher,
     normalize_image_bytes,
     sha256_hex,
@@ -72,7 +61,7 @@ from infra.media_local import local_roots_for
 _log = get_logger()
 
 #: 单条消息最多对几张图算哈希。图片是低频但可能批量发的，需要上限。
-DEFAULT_MAX_IMAGES = 4
+DEFAULT_MAX_IMAGES = defaults.HASH_IMAGES
 
 IMAGE_CONFIG_KEYS: tuple[str, ...] = (
     keys.IMAGE_BLACKLIST_ENABLE,
@@ -178,35 +167,37 @@ class ImageHashStage:
     def __init__(self, fetcher: Any = None) -> None:
         self._fetcher = fetcher
 
+    @staticmethod
+    def _limit(policy: Any) -> int:
+        # 图片黑名单和视觉送审是两条独立通道，额外下载的图片可共享。
+        hash_need = max(0, int(policy.image_hash_max)) if policy.image_blacklist_enable else 0
+        checker = getattr(policy, "rule_enabled", None)
+        enabled = checker("llm", True) if callable(checker) else getattr(policy, "llm_enabled", True)
+        vision_need = max(0, int(getattr(policy, "vision_image_max", 0))) if enabled else 0
+        return max(hash_need, vision_need)
+
+    def timeout_budget(self, context: Any) -> float:
+        """下载逐张进行，外层需容纳每张图的超时及指纹计算。"""
+        count = sum(a.kind == AttachmentKind.IMAGE and bool(a.url)
+                    for a in context.envelope.attachments)
+        return 5.0 + min(count, self._limit(context.policy)) * (context.policy.image_timeout + 2.0)
+
     async def run(self, context: Any) -> StageResult:
         fetcher = self._fetcher
         if fetcher is None:
             return StageResult.cont(context.note("image:no_fetcher"))
 
         policy = context.policy
-        if not policy.image_blacklist_enable:
-            return StageResult.cont(context)
-
         images = [
             a for a in context.envelope.attachments if a.kind == AttachmentKind.IMAGE and a.url
         ]
         if not images:
             return StageResult.cont(context)
+        limit = min(len(images), self._limit(policy))
+        if not limit:
+            materials = {**context.materials, "image_slots": context.materials.get("image_slots") or len(images)}
+            return StageResult.cont(context.evolve(materials=materials))
 
-        # 下载上限 = 「哈希比对要几张」与「要送审几张」里更大的那个。
-        # 群级关闭大模型时，只按本地哈希需要取图，不能为了视觉送审额外下载。
-        hash_need = max(0, int(policy.image_hash_max)) if policy.image_blacklist_enable else 0
-        checker = getattr(policy, "rule_enabled", None)
-        try:
-            vision_allowed = bool(checker("llm", True)) if callable(checker) else True
-        except Exception:
-            vision_allowed = True
-        vision_need = (
-            max(0, int(getattr(policy, "vision_image_max", 0) or 0))
-            if vision_allowed else 0
-        )
-        want = max(hash_need, vision_need, 1)
-        limit = min(len(images), want)
         hashes: list[str] = []
         kept: list[tuple[str, bytes]] = []
         failures = 0
@@ -220,7 +211,7 @@ class ImageHashStage:
         # 感知哈希**只在真的可能用上时**才算：开关打开 **且** 该群存在带感知
         # 指纹的黑名单条目。少了后半个条件，等于给每条带图消息白跑 3 次 DCT
         # （实测 ~7ms/张，见 infra/perceptual.py）。
-        want_phash = bool(getattr(policy, "image_phash_enable", False))
+        want_phash = policy.image_blacklist_enable and bool(getattr(policy, "image_phash_enable", False))
         if want_phash and not await _blacklist_has_phash(context):
             want_phash = False
             phash_idle = True
@@ -304,7 +295,8 @@ class ImageHashStage:
         materials["image_bytes"] = tuple(kept)
         materials["image_count"] = len(images)
         #: 本条消息**图片位**总数（含没下载的那些），披露句用它
-        materials["image_slots"] = len(images)
+        materials["image_slots"] = materials.get("image_slots") or len(images)
+        materials["image_over_limit"] = len(images) - limit
         updated = context.evolve(materials=materials)
 
         if len(images) > limit:
@@ -342,7 +334,7 @@ class VisionPrepareStage:
     1. **张数上限**：只送前 ``vision_image_max`` 张，其余**如实告知模型**"未随附"；
     2. **归一化**（Pillow，可选增强）：动图取首帧 → 透明合白底 → 等比缩长边 → 统一转格式。
        已是"可送审格式"（``vision_supported_formats``）**则透传**，省一次有损压缩；
-    3. **体积预算**：超 ``vision_total_max_mb`` 先**强制重编码大图**，仍超则**从尾部丢弃**并披露；
+    3. **体积预算**：超预算先重编码，随后依序保留放得下的图片并披露缺图数量。
     4. 产出 ``materials["vision_images"]``（data URI 列表）与 ``materials["image_disclosure"]``。
 
     ⚠️ 三个关键取舍
@@ -361,6 +353,12 @@ class VisionPrepareStage:
     def __init__(self, media: Any = None) -> None:
         self._media = media
 
+    def timeout_budget(self, context: Any) -> float:
+        count = min(len(context.materials.get("image_bytes") or ()),
+                    max(0, int(context.policy.vision_image_max)))
+        # 首次归一化和超预算时的二次压缩均在工作线程逐张进行。
+        return 5.0 + count * 4.0
+
     async def run(self, context: Any) -> StageResult:
         policy = context.policy
         materials = dict(context.materials)
@@ -369,6 +367,8 @@ class VisionPrepareStage:
             llm_enabled = bool(checker("llm", True)) if callable(checker) else True
         except Exception:
             llm_enabled = True
+        if materials.get("wl_hits"):
+            return StageResult.cont(context.note("vision:skipped:wordlist"))
         if not llm_enabled:
             # 本群只使用本地判定时，保留 image_bytes / image_hashes 给图片黑名单；
             # 不解码、重编码，也不构造后续可能发往模型的 data URI。
@@ -381,15 +381,18 @@ class VisionPrepareStage:
         if not kept:
             hashes = tuple(materials.get("image_hashes") or ())
             if slots or hashes:
-                # 图有，但一张都没下下来 → 也要披露（否则模型以为没图）
+                dropped = int(materials.get("image_over_limit") or 0)
+                if not getattr(policy, "vision_image_max", 0):
+                    dropped = slots
                 materials["image_disclosure"] = render_disclosure(
-                    slots=slots, attached=0, dropped=0, unreadable=max(slots, len(hashes))
+                    slots=slots, attached=0, dropped=dropped,
+                    unreadable=max(0, max(slots, len(hashes)) - dropped)
                 )
                 return StageResult.cont(context.evolve(materials=materials))
             return StageResult.cont(context)
 
         limit = max(0, int(getattr(policy, "vision_image_max", 0) or 0))
-        dropped_over_limit = max(0, len(kept) - limit) if limit else 0
+        dropped_over_limit = max(0, len(kept) - limit) + int(materials.get("image_over_limit") or 0)
         chosen = kept[:limit] if limit else []
 
         normalized: list[tuple[str, bytes, str]] = []
@@ -447,11 +450,7 @@ class VisionPrepareStage:
 def _apply_byte_budget(
     policy: Any, images: list[tuple[str, bytes, str]]
 ) -> tuple[list[tuple[str, bytes, str]], int]:
-    """体积预算：超预算先强制重编码大图，仍超则从尾部丢弃。返回 ``(保留, 丢弃数)``。
-
-    为什么"从尾部丢弃"：前面的图通常是主动发的、更可能是重点；
-    后面的往往是转发链/附带。而且**尾部的那些会被如实披露**，不是静默丢弃。
-    """
+    """先尝试压缩，再按顺序保留能放入预算的图片和统计遗漏数。"""
     budget_mb = int(getattr(policy, "vision_total_max_mb", 0) or 0)
     if budget_mb <= 0 or not images:
         return images, 0
@@ -470,7 +469,8 @@ def _apply_byte_budget(
             supported_formats=(),
             force=True,  # 已经超预算了，这次不图省 CPU
         )
-        reencoded.append((url, converted or data, fmt))
+        # 转码可能让已压缩的小图变大，保留较小的那份。
+        reencoded.append((url, converted if converted and len(converted) < len(data) else data, fmt))
     total = sum(len(data) for _u, data, _f in reencoded)
     if total <= budget:
         return reencoded, 0
@@ -479,8 +479,8 @@ def _apply_byte_budget(
     running = 0
     for item in reencoded:
         size = len(item[1])
-        if running + size > budget and kept:
-            break
+        if running + size > budget:
+            continue
         kept.append(item)
         running += size
     return kept, len(reencoded) - len(kept)

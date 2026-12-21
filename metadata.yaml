@@ -10,7 +10,7 @@ tags:
   - 内容审核
   - 本地规则
   - N-Guard
-version: v0.79.3
+version: v0.80.0
 author: Nauyis
 repo: "https://github.com/NauyisEx/NGuard"
 support_platforms:
@@ -18,4 +18,4 @@ support_platforms:
   - qq_official_webhook
 astrbot_version: ">=4.24.2"
 help: >-
-  在 N-Guard 控制台绑定群并配置审核策略。群内发送「群守卫帮助」可查看可用命令。
+  在 N-Guard 控制台绑定群并配置审核策略。管理员可在群内输入「群守卫帮助」查看简短命令提示。

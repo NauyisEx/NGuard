@@ -64,7 +64,7 @@ class MuteAction:
             # 决策层没给出时长 —— 没有普通固定时长/未达递增阈值。
             # 这不是失败，是“本轮不需要禁言”，必须与“禁言失败”区分开。
             return ActionResult.skip(
-                self.name, CODE_SKIPPED, "未配置普通禁言时长，且未达到递增阈值"
+                self.name, CODE_SKIPPED, "本次适用的禁言时长为 0 秒，已跳过禁言"
             )
 
         # 平台硬上限钳位：超限请求会被平台拒绝，所以先钳到上限再发。

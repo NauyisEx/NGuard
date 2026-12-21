@@ -266,6 +266,9 @@ class RecallQuotedCommand:
     """`群守卫撤回` —— 撤回**被引用的那条**消息。**仅管理员。**"""
 
     name = "群守卫撤回"
+    command_group = "群成员管理"
+    command_group_order = 35
+    command_order = 10
     aliases = ("群守卫撤回消息",)
     admin_only = True
     pattern = None

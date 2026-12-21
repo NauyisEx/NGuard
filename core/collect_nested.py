@@ -39,6 +39,7 @@
 """
 
 from __future__ import annotations
+from . import review_defaults as defaults
 from . import collect_fields
 
 from typing import Any, Mapping
@@ -53,7 +54,7 @@ from .media_urls import (  # noqa: F401
 #: 一条消息里最多提取多少段引用 / 聊天记录文本。
 #: 从 6 提到 20：实测一条 30 条的聊天记录此前只看得到前 5 条，
 #: 会误导模型「这就是全部」。提高上限只是缓解，关键在于**超出时如实披露**。
-DEFAULT_MAX_QUOTED = 20
+DEFAULT_MAX_QUOTED = defaults.QUOTED_ITEMS
 #: 嵌套消息元素的递归深度上限（拒绝服务防线）。
 DEFAULT_MAX_NEST_DEPTH = 5
 

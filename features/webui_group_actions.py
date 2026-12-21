@@ -19,6 +19,7 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from core.log import get_logger
+from features.cache_feature import drop_dedup_cache
 from features.groupmeta_feature import member_role_label
 from features.settings_feedback import describe_failures
 from features.webui_io import json_body, json_err, json_ok, merge_payload
@@ -163,11 +164,15 @@ def build_group_handlers(services: Mapping[str, Any]) -> dict[str, Any]:
         saver = getattr(policies, "save_template", None)
         if not callable(saver):
             return _missing("默认模板写入")
+        previous = getattr(policies, "template", None)
         try:
             saved, errors = await saver(dict(fields))
         except Exception as exc:
             return json_err(f"保存失败：{type(exc).__name__}", 503)
-        # 如实回报：哪怕 saved=0 也不谎报成功，failed 里带具体原因
+        if saved and previous != getattr(policies, "template", None):
+            # 未单独设置模型、图片上限等字段的群会立即使用新模板。
+            drop_dedup_cache(services)
+        # 保存失败时保留原来的缓存并返回具体原因。
         #: 另外给一份结构化说明（中文名 / 范围 / 你填的值 / 去哪改）——
         #: 模板页与群配置页共用同一套排版逻辑。
         return json_ok({
@@ -223,6 +228,8 @@ def build_group_handlers(services: Mapping[str, Any]) -> dict[str, Any]:
                 removed += int(await store.unset_group_policy(ref))
             except Exception as exc:
                 _log.warning("[N-Guard] 清空群配置失败（%s）：%s", ref[:12], type(exc).__name__)
+        if removed:
+            drop_dedup_cache(services, "" if want_all else group_ref)
 
         # ⚠️ 删完必须重载内存快照，否则"删了却还在生效"
         reloaded = 0

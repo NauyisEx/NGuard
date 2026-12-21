@@ -29,6 +29,7 @@ v0.9.0 曾在文本里对模型披露「内容不完整，别据此断定没有�
 
 from __future__ import annotations
 
+from . import review_defaults as defaults
 from .collect_nested import (
     REASON_BUDGET,
     REASON_COUNT,
@@ -51,6 +52,7 @@ REASON_QUOTED_DROPPED = "quoted_dropped"
 #: **发送者正文被单段上限截短** —— 修复此前的静默截断（``sanitize_text`` 的
 #: ``text[:max_len]`` 从不报警）。与引用无关：说的是"本条正文没审全"。
 REASON_TEXT_CLIPPED = "text_clipped"
+REASON_ATTACHMENTS_LIMIT = "attachments_limit"
 REASON_TOO_LONG = "too_long"
 
 #: "来源侧就丢了内容"的引用类原因（段数 / 层数 / 单段过长 / 引用被放弃）。
@@ -80,20 +82,21 @@ def compose_audit_text_ex(
     include_card: bool = True,
     include_quoted: bool = True,
     include_attachment_text: bool = True,
-    max_len: int = 8000,
+    max_len: int = defaults.AUDIT_CHARS,
 ) -> tuple[str, tuple[str, ...]]:
     """合成送审文本，并**如实报告它是否完整**。
 
     返回 ``(送审文本, 不完整原因)``；原因为空元组 = 内容完整。可能的原因：
 
     * :data:`REASON_TEXT_CLIPPED` —— **发送者正文**被单段上限截短（本条正文没审全）；
+    * :data:`REASON_ATTACHMENTS_LIMIT` —— 超过附件采集上限。
     * :data:`REASON_TOO_LONG` —— 正文（+卡片+附件）超过总长上限，尾部被截断；
     * :data:`REASON_QUOTED_LIMITS` —— 引用段数 / 嵌套层数超读取上限（含访问预算耗尽、
       附件文本把产出顶出上限）；
     * :data:`REASON_QUOTED_TEXT_LONG` —— 引用的**单段文本过长**被截短；
     * :data:`REASON_QUOTED_DROPPED` —— 总长预算放不下引用，**整体放弃引用**。
 
-    若高优先级部分本身 ≥ 上限 ⇒ 截断它、报 :data:`REASON_TOO_LONG`（引用自然也无处可放）；
+    若高优先级部分本身 > 上限 ⇒ 截断它、报 :data:`REASON_TOO_LONG`（引用自然也无处可放）；
     否则引用能**完整**放进剩余预算才拼上，放不下就**整体丢弃**并报
     :data:`REASON_QUOTED_DROPPED`（**不**截一半）。合成顺序（无丢弃时）：
     正文 → 卡片 → 附件标签 → 引用内容。日志里顺序稳定，排查时不用重新理解结构。
@@ -137,6 +140,8 @@ def compose_audit_text_ex(
         quoted_block = ["[引用内容]", *envelope.quoted]
 
     # 正文被单段上限截短（validator 判定的静默截断）—— 与引用无关，必须报。
+    if getattr(envelope, "omitted_attachments", 0):
+        reasons.append(REASON_ATTACHMENTS_LIMIT)
     if getattr(envelope, "text_truncated", False):
         reasons.append(REASON_TEXT_CLIPPED)
 
@@ -170,7 +175,7 @@ def compose_audit_text_ex(
             block = block[:max_len]
         return block, tuple(reasons)
 
-    if len(high) >= max_len:
+    if len(high) > max_len:
         # 正文自己就超了 —— 截断正文、报 TOO_LONG；引用已无预算，一并记为放弃。
         reasons.append(REASON_TOO_LONG)
         if quoted_block:
@@ -195,7 +200,7 @@ def compose_audit_text(
     include_card: bool = True,
     include_quoted: bool = True,
     include_attachment_text: bool = True,
-    max_len: int = 8000,
+    max_len: int = defaults.AUDIT_CHARS,
 ) -> str:
     """把一条消息的各部分合成**送审文本** —— 送的就是那些内容，不夹带任何提示。
 

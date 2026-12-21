@@ -14,7 +14,6 @@ import re
 from typing import Any
 
 from core.models import ActionKind
-from core.policy import MODE_FULL, MODE_NOTIFY_ONLY
 
 
 def _parse_durations(value: str) -> tuple[int, ...]:
@@ -45,6 +44,14 @@ def _parse_bool(value: str) -> bool:
     raise ValueError("布尔值请用：开启 / 关闭")
 
 
+def _parse_time(value: str) -> str:
+    """每日时段边界，严格存为本地墙钟的 ``HH:MM``。"""
+    token = str(value or "").strip()
+    if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", token):
+        raise ValueError("时间请按 HH:MM 填写，例如 23:00")
+    return token
+
+
 def _make_int(low: int, high: int):
     def parse(value: str) -> int:
         try:
@@ -61,13 +68,6 @@ def _make_int(low: int, high: int):
     parse.bounds = (low, high)  # type: ignore[attr-defined]
 
     return parse
-
-
-def _parse_mode(value: str) -> str:
-    token = str(value).strip().lower()
-    if token not in (MODE_FULL, MODE_NOTIFY_ONLY):
-        raise ValueError(f"请填 {MODE_FULL}（全权）或 {MODE_NOTIFY_ONLY}（只上报）")
-    return token
 
 
 def _parse_formats(value: str) -> tuple[str, ...]:
@@ -321,17 +321,11 @@ def _parse_concurrency_list(values: Any) -> dict[str, tuple[int, str]]:
 
 
 def _parse_actions(value: str) -> tuple[ActionKind, ...]:
-    """处置动作：逗号分隔（面板的多选框组提交时也用它连接勾中的值）。
-
-    **一个都不勾 → 报错，而不是"什么都不做"。**
-    这是刻意的：空值如果被接受，用户以为"我选了空 = 不处置"，
-    实际却可能落回整套默认动作，属于静默失效。"只通知不动手"有专门的表达
-    —— ``enforcement_mode=notify_only``。所以这里必须抛可读错误，
-    让面板能当场提示"请至少勾一个动作"。
-    """
+    """空勾选明确表示只记录普通违规，未知动作不能静默吞掉。"""
     from core.decision import parse_actions
 
-    kinds = parse_actions([part.strip() for part in str(value).split(",") if part.strip()])
-    if not kinds:
-        raise ValueError("请填动作名，逗号分隔：recall,warn,mute,notify")
+    parts = [part.strip().lower() for part in str(value).split(",") if part.strip()]
+    kinds = parse_actions(parts)
+    if set(parts) != {kind.value for kind in kinds}:
+        raise ValueError("处置动作支持撤回、警告、禁言和通知，可全部留空")
     return kinds

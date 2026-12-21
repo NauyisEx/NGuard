@@ -1,6 +1,6 @@
 """提示词构造 —— 用随机 nonce 定界符包裹待审内容。
 
-文案常量（用户要求默认值 / 字段说明 / 输出格式 / 安全段 / 上下文段 / 从严段）
+文案常量（用户要求默认值 / 字段说明 / 输出格式 / 安全段 / 上下文段）
 集中在 :mod:`core.rules.llm_spec`：那里是**文案的唯一来源**，也是解释
 「每一段为什么这么写、由谁说了算」的地方。本模块只做一件事 ——
 `build_judge_prompt`，把待审内容与上下文用两组**每次随机**的标记括起来。
@@ -20,7 +20,6 @@ from typing import Sequence
 from .llm_spec import (  # noqa: F401  (再导出，保持既有引用点可用)
     CONTEXT_SUFFIX,
     DEFAULT_SYSTEM_PROMPT,
-    ESCALATION_SUFFIX,
     FIELD_GUIDE,
     OUTPUT_FORMAT,
     SECURITY_REMINDER,

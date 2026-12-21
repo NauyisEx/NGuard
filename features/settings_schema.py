@@ -111,7 +111,6 @@ KEY_THEME: Mapping[str, str] = {
     "recall_context": "context",
     # 违规处置
     "min_severity": "enforce",
-    "enforcement_mode": "enforce",
     "actions": "enforce",
     "reminder_text": "enforce",
     "punish_enable": "enforce",

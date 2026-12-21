@@ -295,6 +295,8 @@ class MessageEnvelope:
     member_nickname: str = ""
     sender_avatar: str = ""
     role_source: str = ""
+    #: 超过附件数量上限的部分不得被当作已审核，避免缓存残缺的结论。
+    omitted_attachments: int = 0
 
     @property
     def identity_key(self) -> str:
@@ -339,10 +341,8 @@ class RuleResult:
     #: 只有语义判定规则会填；本地规则恒为空。
     context_violations: tuple[int, ...] = ()
 
-    #: ★ v0.68.0：**命中的图片黑名单表**（每张表一项，形状与词表的 ``wl_hits`` 一致）。
-    #: 只有 ``image_blacklist`` 规则会填；决策层把它和 ``wl_hits`` 拼在一起喂
-    #: :func:`core.decision.wordlist_summary` —— 于是「每表动作/强制/禁言取最大/只上报收窄」
-    #: 这些行为对图片**自动一致**，不用再写第二套。
+    #: 图片黑名单按表汇总。决策层将它与文字、OCR 命中合并，
+    #: 每种动作只执行一次，禁言时长取勾选禁言的表中的最大值。
     hit_lists: tuple[Mapping[str, Any], ...] = ()
 
     # -- 构造快捷方式（保证字段填法一致，避免各处手写出错）----------------

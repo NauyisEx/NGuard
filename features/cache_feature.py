@@ -24,13 +24,14 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from core import keys
+from core.collect import is_image_only
+from core.context import MATERIAL_AUDIT_INCOMPLETE
 from core.features import FeatureContext, FeatureSpec
 from core.log import get_logger
 from core.models import Verdict
-from core.stages import StageOutcome, StageResult
-_log = get_logger()
-
+from core.stages import StageResult
 from infra.dedup import (
+    DEFAULT_MAX_HITS,
     DEFAULT_FINGERPRINT_LEN,
     DEFAULT_IMAGE_MAX_HITS,
     DEFAULT_IMAGE_MAX_PER_GROUP,
@@ -40,9 +41,7 @@ from infra.dedup import (
     RepeatDedup,
 )
 
-#: 命中上限的默认值。刻意**不是 0（不限）** ——
-#: 没有上限的话，攻击者把违规内容重复发够次数就能永久豁免。
-DEFAULT_MAX_HITS = 20
+_log = get_logger()
 
 CACHE_CONFIG_KEYS: tuple[str, ...] = (
     keys.DEDUP_ENABLE,
@@ -63,9 +62,14 @@ def provide(ctx: FeatureContext) -> None:
 
 def _build_dedup(services: Mapping[str, Any]) -> RepeatDedup:
     settings = services.get("settings")
-    if settings is None:
-        return RepeatDedup(enabled=False)
-    return RepeatDedup(
+    dedup = RepeatDedup(enabled=False, clock=services.get("clock"), store=services.get("store"))
+    if settings is not None:
+        configure_cache(dedup, settings)
+    return dedup
+
+
+def configure_cache(dedup: RepeatDedup, settings: Any) -> None:
+    dedup.configure(
         enabled=settings.get_bool(keys.DEDUP_ENABLE, True),
         max_per_group=settings.get_int(
             keys.DEDUP_CACHE_SIZE, DEFAULT_MAX_PER_GROUP, minimum=1),
@@ -79,7 +83,7 @@ def _build_dedup(services: Mapping[str, Any]) -> RepeatDedup:
             minimum=8,
             maximum=64,
         ),
-        # 图片缓存独立参数：TTL 默认 30 天（表情包长期重复出现），
+        # 图片缓存独立参数：TTL 默认 7 天（表情包长期重复出现），
         # 容量与命中上限单设（命中上限**必须保留**，见 DEFAULT_IMAGE_MAX_HITS 的说明）。
         image_ttl_minutes=settings.get_int(
             keys.DEDUP_IMAGE_TTL_MINUTES,
@@ -96,14 +100,14 @@ def _build_dedup(services: Mapping[str, Any]) -> RepeatDedup:
             DEFAULT_IMAGE_MAX_HITS,
             minimum=0,
         ),
-        clock=services.get("clock"),
-        #: 落盘（2026-10-09）：缓存原先只在内存里，**一重启就归零** ——
-        #: 而图片 TTL 的设计意图是 30 天（表情包长期重复出现），复读窗口是小时级。
-        #: 归零的代价就是那些本该"已判过、不必再审"的内容被重新送进模型。
-        #: 传的是 store 本身：它在装配期可能还没 ``initialize()``，
-        #: 所以 ``RepeatDedup`` 用的是**第一次用到时懒加载**（见 _ensure_loaded）。
-        store=services.get("store"),
     )
+
+
+async def _load_cache_settings(services: Mapping[str, Any]) -> None:
+    dedup = services.get("dedup")
+    settings = services.get("settings")
+    if isinstance(dedup, RepeatDedup) and settings is not None:
+        configure_cache(dedup, settings)
 
 
 class ImageRepeatStage:
@@ -142,13 +146,15 @@ class ImageRepeatStage:
             return StageResult.cont(context)
 
         hashes = tuple(context.materials.get("image_hashes") or ())
+        if context.materials.get("wl_hits") or context.materials.get(MATERIAL_AUDIT_INCOMPLETE):
+            return StageResult.cont(context)  # 本地命中或材料不完整时不能沿用通过缓存。
+        if len(hashes) < int(context.materials.get("image_slots") or 0):
+            return StageResult.cont(context.note("image_dedup:incomplete"))
         if not hashes:
             return StageResult.cont(context)
 
-        # 有**用户正文** → 一律不靠图片指纹短路（见类文档第 2 点）。
-        # ⚠️ 用 _user_text 而不是 _audit_text：后者含附件标签，对图片消息恒非空，
-        #    会让本阶段永远不短路（2026-10-04 真机事故，见 _user_text 的说明）。
-        if _user_text(context):
+        # 图文、卡片、引用等内容不能只凭相同图片就跳过审核。
+        if not is_image_only(context.envelope):
             return StageResult.cont(context)
 
         verdict = dedup.check_images(context.envelope, hashes, has_text=False)
@@ -173,35 +179,6 @@ class ImageRepeatStage:
         #   也根本没有那一行。补落盘由 **core/pipeline.py 的短路分支**统一做
         #   （本阶段只负责短路，落盘口径全在 core/raw_sink.py 一处）。
         return StageResult.stop(context.note(f"image_dedup:hit:{getattr(verdict, 'hits', 1)}"))
-
-
-def _audit_text(context: Any) -> str:
-    """这条消息的送审文本（与规则判定用的是**同一份**）。
-
-    口径必须一致：去重看的和判定看的不一样，就会产生"去重看不见、判定看得见"
-    的绕过通道。
-    """
-    try:
-        from core.collect import compose_audit_text
-
-        return compose_audit_text(context.envelope)
-    except Exception:
-        return str(getattr(context.envelope, "text", "") or "")
-
-
-def _user_text(context: Any) -> str:
-    """**用户自己写的正文**（不含 ``[图片] xxx.jpg`` 这类附件标签）。
-
-    ⚠️ 判断"这条消息有没有文本"必须用它，**不能用** :func:`_audit_text`
-    （2026-10-04 真机事故）：送审文本里含附件标签，图片消息的它**永远非空** ——
-    于是 :class:`ImageRepeatStage` 认为"有文本"而**从不短路**，
-    它的统计长期是 ``entries: 0``（图片复读缓存等于白写），
-    而同一张图重复发送又被"文件名指纹"在 ``CacheGate`` 拦掉、根本不进审核。
-    """
-    try:
-        return str(getattr(context.envelope, "text", "") or "").strip()
-    except Exception:
-        return ""
 
 
 class DedupWriteStage:
@@ -238,7 +215,6 @@ class DedupWriteStage:
         hashes = tuple(context.materials.get("image_hashes") or ())
         # ⚠️ 同 :meth:`ImageRepeatStage`：判断"有没有文本"要用**用户正文**，
         #    否则图片缓存永远写不进去（口径必须与读取端一致，否则缓存永不命中）。
-        has_text = bool(_user_text(context))
 
         if decision.violated or decision.rule_names or decision.suspect:
             dedup.drop(context.envelope)
@@ -256,9 +232,16 @@ class DedupWriteStage:
             # 存在未判定（超时/失败/输出非法）→ 不缓存，避免把偶发失败永久固化
             return StageResult.cont(context.note("dedup:not_cached:undecided"))
 
+        if context.materials.get(MATERIAL_AUDIT_INCOMPLETE):
+            return StageResult.cont(context.note("dedup:not_cached:incomplete_text"))
+        if (context.materials.get("image_disclosure")
+                or len(hashes) < int(context.materials.get("image_slots") or 0)
+                or (hashes and context.policy.rule_enabled("llm")
+                    and len(context.materials.get("vision_images") or ()) < len(hashes))):
+            return StageResult.cont(context.note("dedup:not_cached:incomplete_images"))
         dedup.store(context.envelope)
         note = "dedup:stored"
-        if hashes and not has_text and dedup.store_images(
+        if hashes and is_image_only(context.envelope) and dedup.store_images(
             context.envelope, hashes, has_text=False
         ):
             note = "dedup:stored:images"
@@ -318,6 +301,7 @@ class ClearCacheCommand:
 
 def install(ctx: FeatureContext) -> None:
     ctx.declare_keys(*CACHE_CONFIG_KEYS)
+    ctx.on_startup("dedup_settings", _load_cache_settings)
     dedup = ctx.service("dedup")
     if dedup is None:
         ctx.warn("去重服务不可用，复读去重功能已跳过")

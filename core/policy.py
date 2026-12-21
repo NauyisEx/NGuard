@@ -14,8 +14,7 @@
 **阶段不允许直接读 ``Settings``。** 这样加一个策略字段、或引入分群覆盖，
 都不需要改任何阶段代码。
 
-当前只实现"全局"一层；分群覆盖通过注册 :class:`PolicyLayer` 接入，
-接口已经留好（决议 #4：先留接口，不实现）。
+分群策略层在每条消息到达时合并默认模板和本群设置，再判断是否处于每日审核时段。
 """
 
 from __future__ import annotations
@@ -23,52 +22,16 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Any, Mapping, Protocol, Sequence, runtime_checkable
 
-from . import keys
-from .decision import DEFAULT_ACTIONS, parse_actions
+from . import review_defaults as defaults
+from .decision import DEFAULT_ACTIONS
 from .ducktype import is_effective_policy
-from .log import get_logger
 from .models import ActionKind
-
-_log = get_logger()
 
 #: 处置模式取值。
 #: 连带撤回范围的两个取值（与内部设置 schema 的 options 一致）。
 #: designated = 只撤模型指认参与违规的那几条；window = 窗口内全撤。
 RECALL_SCOPE_DESIGNATED = "designated"
 RECALL_SCOPE_WINDOW = "window"
-
-MODE_FULL = "full"
-"""按 ``actions`` 列表执行全部动作。撤回/禁言要求机器人是群管理员。"""
-
-MODE_NOTIFY_ONLY = "notify_only"
-"""只上报：仅发送通知，不做撤回 / 禁言 / 群内发言。
-
-为「**不授予机器人管理员权限**」这一安全姿势准备 —— 先让机器人只识别 + 上报，
-由管理员人工处置。即使代码有缺陷，爆炸半径也被限制在"多发一封邮件"。
-
-**这也是为什么它不是一个"降级"，而是一个正式模式**：旧项目把"没管理员权限"
-当成异常来告警，其实是把一种合理的部署姿态误判成了故障。
-"""
-
-MODES: tuple[str, ...] = (MODE_FULL, MODE_NOTIFY_ONLY)
-
-
-def parse_enforcement_mode(value: Any) -> str:
-    """解析处置模式。未知取值回退 ``full``（并记一条日志，不静默）。"""
-    if not isinstance(value, str):
-        return MODE_FULL
-    token = value.strip().lower()
-    if token in MODES:
-        return token
-    if token:
-        _log.warning(
-            "[N-Guard] 处置模式取值非法：%r，已回退 %s（可选：%s）",
-            value,
-            MODE_FULL,
-            "/".join(MODES),
-        )
-    return MODE_FULL
-
 
 @dataclass(frozen=True)
 class EffectivePolicy:
@@ -88,6 +51,12 @@ class EffectivePolicy:
     group_configured: bool = True
     #: 本群审核开关（群配置里的），与插件总开关 ``enabled`` 正交。
     review_enabled: bool = True
+    #: 本群每天定时审核时段开关与边界（服务器本地时间，HH:MM）。
+    review_schedule_enabled: bool = False
+    review_schedule_start: str = "23:00"
+    review_schedule_end: str = "06:00"
+    #: 群策略层计算的当前时段状态；没有启用定时审核时为 True。
+    review_schedule_active: bool = True
 
     # -- 生效范围 -----------------------------------------------------------
     #: 免审成员。**群配置管辖**：由每个群自己的名单决定，不再全局下放。
@@ -105,12 +74,12 @@ class EffectivePolicy:
     # 注：删除过 ``group_whitelist``（哪些群生效）与 ``link_*``（链接黑白名单）
     # 字段 —— 前者的职责由「每群一份配置」承担，后者整条链接通道已被移除。
     review_card: bool = True
-    collect_max_audit_chars: int = 8000
+    collect_max_audit_chars: int = defaults.AUDIT_CHARS
 
     # -- 图片哈希黑名单 -----------------------------------------------------
     image_blacklist_enable: bool = True
-    image_hash_max: int = 4
-    image_max_bytes: int = 5 * 1024 * 1024
+    image_hash_max: int = defaults.HASH_IMAGES
+    image_max_bytes: int = defaults.IMAGE_MB * 1024 * 1024
     image_timeout: float = 10.0
     #: 感知哈希（pHash）开关。开 = 除了 sha256 精确比对，还做"同一张图、
     #: 字节可以不同"的相似比对（QQ 会重新编码图片，只比 sha256 必然漏）。
@@ -122,12 +91,12 @@ class EffectivePolicy:
     #
     # 字段名与配置键、群配置字段**三者同名** —— 少一层翻译就少一处漂移。
     # 体积一律按 MB 存，换算只在使用点做一次。
-    vision_image_max: int = 3
-    vision_total_max_mb: int = 8
+    vision_image_max: int = defaults.VISION_IMAGES
+    vision_total_max_mb: int = defaults.VISION_TOTAL_MB
     vision_normalize_enable: bool = True
     vision_supported_formats: tuple[str, ...] = ("jpeg", "jpg", "png", "webp", "gif")
     vision_convert_format: str = "jpeg"
-    vision_convert_max_side: int = 1280
+    vision_convert_max_side: int = defaults.VISION_MAX_SIDE
     vision_convert_quality: int = 85
     regex_enabled: bool = False
     regex_patterns: tuple[str, ...] = ()
@@ -151,7 +120,6 @@ class EffectivePolicy:
     # -- 决策 ---------------------------------------------------------------
     min_severity: int = 5
     actions: tuple[ActionKind, ...] = DEFAULT_ACTIONS
-    enforcement_mode: str = MODE_FULL
     punish_enable: bool = True
     punish_threshold: int = 3
     #: 普通禁言固定时长（秒）。0 = 不做普通禁言；独立于递增禁言。
@@ -199,33 +167,13 @@ class EffectivePolicy:
         except Exception:
             return bool(default)
 
-    # -- 生效动作 -----------------------------------------------------------
-
-    @property
-    def notify_only(self) -> bool:
-        return self.enforcement_mode == MODE_NOTIFY_ONLY
-
-    @property
-    def effective_actions(self) -> tuple[ActionKind, ...]:
-        """**实际会执行**的动作集合。
-
-        ``notify_only`` 模式下收窄为只发通知 —— 这不是"降级"，
-        而是运营主动选择的姿态：不授予机器人管理员权限，由人来做处置。
-
-        注意收窄发生在**决策层**而不是动作层：这样那些需要管理员权限的动作
-        根本不会被尝试，也就不会产生注定失败的 API 调用与错误码噪音。
-        """
-        if self.notify_only:
-            return (ActionKind.NOTIFY,)
-        return self.actions
-
 
 @runtime_checkable
 class PolicyLayer(Protocol):
     """策略覆盖层。
 
     全局层之后依次应用；每层只能派生新策略，不得就地修改。
-    分群策略未来就是一个 ``GroupPolicyLayer`` —— 接口在此，实现留待后续阶段。
+    分群设置和每日时段由 GroupPolicyLayer 应用。
     """
 
     name: str

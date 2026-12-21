@@ -24,6 +24,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Sequence
 
+from core import review_defaults as defaults
 from core.log import get_logger
 from core.models import MediaResult
 
@@ -36,7 +37,7 @@ _CHUNK = 64 * 1024
 
 USER_AGENT = "N-Guard/0.1"
 
-DEFAULT_MAX_BYTES = 5 * 1024 * 1024
+DEFAULT_MAX_BYTES = defaults.IMAGE_MB * 1024 * 1024
 DEFAULT_TIMEOUT = 10.0
 
 #: 1 MiB，配置里按 MB 填、代码里按字节算 —— 单位换算只留这一处。
@@ -263,7 +264,7 @@ def read_image_size(data: Any) -> tuple[int, int] | None:
 
 #: 归一化的默认参数。
 DEFAULT_CONVERT_FORMAT = "jpeg"
-DEFAULT_CONVERT_MAX_SIDE = 1280
+DEFAULT_CONVERT_MAX_SIDE = defaults.VISION_MAX_SIDE
 DEFAULT_CONVERT_QUALITY = 85
 
 #: 归一化解码的**像素上限**（16M 像素 ≈ 4000×4000，覆盖手机原图与 4K 截图）。

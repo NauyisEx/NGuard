@@ -27,7 +27,8 @@ from __future__ import annotations
 
 from typing import Any, Iterable, Mapping, Sequence
 
-from .models import Attachment, AttachmentKind, Card
+from . import review_defaults as defaults
+from .models import Attachment, AttachmentKind, Card, MessageEnvelope
 
 # **再导出**：递归摊平已按「逻辑膨胀要拆文件」拆到 core/collect_nested.py，
 # 但这里保留这些名字，好让调用方（core/collect_quote.py 与既有测试）
@@ -86,11 +87,8 @@ _TEXT_BEARING_KEYS: frozenset[str] = frozenset(
     }
 )
 
-#: 白名单没命中时，从任意字符串值里最多再捞几条（第三层兜底）。
-_FALLBACK_FIELD_LIMIT = 3
-
-DEFAULT_MAX_ATTACHMENTS = 8
-DEFAULT_MAX_CARD_FIELDS = 12
+DEFAULT_MAX_ATTACHMENTS = defaults.ATTACHMENTS
+DEFAULT_MAX_CARD_FIELDS = defaults.CARD_FIELDS
 # DEFAULT_MAX_QUOTED / DEFAULT_MAX_NEST_DEPTH 已随递归摊平逻辑搬到
 # core/collect_nested.py（见上方再导出）。
 
@@ -161,7 +159,7 @@ def parse_attachments(
     if not isinstance(raw, (list, tuple)):
         return ()
     out: list[Attachment] = []
-    for item in list(raw)[: max(0, int(max_items))]:
+    for item in raw[: max(0, int(max_items))]:
         if not isinstance(item, Mapping):
             continue
         content_type = _clip(item.get("content_type"), 64)
@@ -186,12 +184,12 @@ def parse_card(
     *,
     max_fields: int = DEFAULT_MAX_CARD_FIELDS,
     key_len: int = 32,
-    value_len: int = 256,
+    value_len: int = 1024,
 ) -> Card | None:
     """解析结构化卡片数据。
 
     第二层兜底就在这里：先用**文本承载键白名单**取值；
-    一个都没命中时，再从任意字符串值里捞几条。
+    一个都没命中时，按相同的字段上限提取可读文本，跳过资源链接。
     这样平台新增 ``ark_type`` 时，只要卡片上还有文字就仍然能被审到。
     """
     if not isinstance(raw, Mapping):
@@ -202,7 +200,8 @@ def parse_card(
     pairs: list[tuple[str, str]] = []
     seen: set[str] = set()
 
-    if isinstance(fields_raw, Mapping):
+    limit = max(0, int(max_fields))
+    if limit and isinstance(fields_raw, Mapping):
         # 第一遍：白名单键
         for key, value in fields_raw.items():
             name = _clip(key, key_len).lower()
@@ -215,7 +214,7 @@ def parse_card(
         # 第二遍：白名单没命中 → 从任意字符串值里兜底捞
         if not pairs:
             for key, value in fields_raw.items():
-                if len(pairs) >= _FALLBACK_FIELD_LIMIT:
+                if len(pairs) >= limit:
                     break
                 name = _clip(key, key_len).lower()
                 text = _clip(value, value_len)
@@ -227,7 +226,7 @@ def parse_card(
         ark_type=_clip(raw.get(collect_fields.ARK_TYPE), key_len),
         ark_name=_clip(raw.get(collect_fields.ARK_NAME), key_len),
         prompt=prompt,
-        fields=tuple(pairs[: max(0, int(max_fields))]),
+        fields=tuple(pairs[:limit]),
     )
 
 
@@ -251,6 +250,7 @@ def _looks_like_asset_url(text: str) -> bool:
 # 这里**再导出**全部名字，既有调用方（features/ 与 core/ 各处）一行都不用改。
 from .compose import (  # noqa: E402,F401
     QUOTED_NOTICE_REASONS,
+    REASON_ATTACHMENTS_LIMIT,
     REASON_QUOTED_DROPPED,
     REASON_QUOTED_LIMITS,
     REASON_QUOTED_TEXT_LONG,
@@ -259,6 +259,17 @@ from .compose import (  # noqa: E402,F401
     compose_audit_text,
     compose_audit_text_ex,
 )
+
+
+def is_image_only(envelope: MessageEnvelope) -> bool:
+    """只有图片和它们的文件名时，才可单独依据图片内容去重。"""
+    attachments = envelope.attachments
+    return bool(
+        attachments
+        and not (envelope.text.strip() or envelope.card or envelope.quoted)
+        and not (envelope.text_truncated or envelope.quoted_truncated)
+        and all(a.kind == AttachmentKind.IMAGE and not a.asr_text for a in attachments)
+    )
 
 
 def attachment_kinds(attachments: Iterable[Attachment]) -> tuple[AttachmentKind, ...]:

@@ -113,9 +113,9 @@ def argument_tokens(text: str, *command_names: str) -> list[str]:
     #: 而漂移的表现就是 2026-10-12 那次"管理员发禁言命令不但不生效、连回执都没有"。
     return split_argument_tokens(body)
 
-#: ``describe()`` 回给界面与群内帮助的**人话权限说明**。
+#: ``describe()`` 回给控制台命令目录的**人话权限说明**。
 #:
-#: 权限文案**只此一处** —— 面板与 ``群守卫帮助`` 都取后端给的值，
+#: 权限文案**只此一处** —— 面板取后端给的值，
 #: 前端/命令绝不各自判断（各写一份必然与 ``admin_only`` 漂移，
 #: 于是"面板说人人可用、命令却拒人"这类矛盾迟早出现）。
 WHO_ADMIN = "群主 / 管理员，或「设置」里配的管理员"
@@ -227,8 +227,6 @@ class Command(Protocol):
     arg_seconds: bool
     #: 第一个参数必须是字段名、其后允许自由文本（``群守卫设置 <字段> <值>``）。
     arg_first_field: bool
-    #: 整个参数段允许自由文本（用于以**群名**为参数的绑定类命令）。
-    arg_free_text: bool
     #: 除命令名外**不接受任何 token**（包括数字和提及）。
     arg_no_arguments: bool
 
@@ -355,8 +353,6 @@ def arguments_shaped(text: str, key: str, command: Any) -> bool:
         - 该命令声明的**字段名**（``arg_fields``，如 ``min_severity``）；
         - 该命令声明"第一个 token 必须是字段名、其后自由"（``arg_first_field``，
           用于 ``群守卫设置 <字段> <值>``，值可能是任意文本）；
-        - 该命令声明**整段自由文本**（``arg_free_text``，用于以**群名**为参数的
-          ``群守卫新建绑定`` / ``群守卫撤销绑定``）。
         - 该命令声明**不接受任何参数**（``arg_no_arguments``，用于不带参数的开关命令）。
     * 任何一个 token 不满足 ⇒ **不是命令** ⇒ 落到审查通道。
 
@@ -366,9 +362,6 @@ def arguments_shaped(text: str, key: str, command: Any) -> bool:
     """
     rest = str(text or "")[len(key):]
     if not rest.strip():
-        return True
-
-    if bool(getattr(command, "arg_free_text", False)):
         return True
 
     tokens = split_argument_tokens(rest.strip())
@@ -575,7 +568,7 @@ class CommandRegistry:
     def describe(self) -> list[dict[str, Any]]:
         """每条命令的元信息 —— **命令清单的唯一来源**。
 
-        面板的「群内命令」页与群内 ``群守卫帮助`` 都从这里取数；
+        面板的「群内命令」页与管理员命令提示都从这里取数；
         ``who`` 是后端给的人话权限说明，前端不许自己判断权限文案。
         ``detail`` / ``examples``（2026-10-03 补，用户要求命令要有解释和例子）
         与命令定义放在一起，加命令的人不会忘，并有契约测试要求每条都写。
@@ -613,14 +606,29 @@ class CommandRegistry:
                         else (WHO_ADMIN if admin_only else WHO_ANYONE)
                     ),
                     "pattern": bool(getattr(command, "pattern", None)),
+                    "group": str(getattr(command, "command_group", "其他") or "其他"),
+                    "group_order": _command_order(command, "command_group_order", 100),
+                    "command_order": _command_order(command, "command_order", 100),
+                    "catalog_visible": bool(getattr(command, "catalog_visible", True)),
                 }
             )
-        # 稳定排序：否则面板每次刷新顺序都在变，看起来像"东西被换掉了"。
-        out.sort(key=lambda item: item["name"])
+        # 按功能分组并保持组内顺序，避免相关命令被字母排序拆散。
+        out.sort(
+            key=lambda item: (
+                item["group_order"], item["command_order"], item["name"]
+            )
+        )
         return out
 
     def __len__(self) -> int:
         return len(self._by_key)
+
+
+def _command_order(command: Any, attribute: str, default: int) -> int:
+    try:
+        return int(getattr(command, attribute, default))
+    except (TypeError, ValueError):
+        return default
 
 
 def common_command_prefix(registry: Any) -> str:

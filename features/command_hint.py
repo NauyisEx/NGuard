@@ -121,18 +121,15 @@ def build_hint(catalog: Any, *, prefix: str) -> str:
     清单**从活注册表生成**（与面板「群内命令」页同源），不另抄一份 ——
     抄一份必然与命令清单漂移。
     """
-    from features.command_catalog import render_command_list
+    from features.command_catalog import render_command_hint
 
-    head = (
-        f"没识别到命令（以「{prefix}」开头的命令里没有匹配的）。\n"
-        "⚠️ 命令名后面要跟**参数**：@某人 或 数字；直接接一整句话不会被当成命令。"
-    )
+    head = "没有识别出这条命令。"
     if catalog is None:
-        return head + "\n（暂时读不到命令清单，请检查插件日志）"
+        return head + "\n请查看控制台「群内命令」页。"
     try:
         rows = list(catalog.describe() or [])
     except Exception:
         rows = []
     if not rows:
-        return head + "\n（暂时读不到命令清单，请检查插件日志）"
-    return head + "\n\n" + render_command_list(catalog)
+        return head + "\n请查看控制台「群内命令」页。"
+    return head + "\n" + render_command_hint(catalog)

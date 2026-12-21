@@ -20,11 +20,12 @@
 3. **部分成功就是成功**：撤掉 3 条里的 2 条，比一条都不撤要好。
    只有"全部失败"才算这个动作失败。
 
-⚠️ 撤回他人消息要求机器人是群管理员。在「只上报」模式下本动作根本不会被调用
-（收窄发生在决策层，见 ``EffectivePolicy.effective_actions``）。
+只有勾选撤回且满足连带撤回条件时才执行本动作，平台权限仍然适用。
 """
 
 from __future__ import annotations
+
+from typing import Any
 
 from .. import keys
 from ..log import get_logger

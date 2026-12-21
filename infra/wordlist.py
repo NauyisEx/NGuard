@@ -4,7 +4,7 @@
 -----------------------------------------------------------------------------
 旧模型把词表写死成三种 ``kind``（blacklist / sensitive / danger），"生效群"与
 "后果"散落在分群开关上。新模型里**每份词表是一个实体**：自带生效群 / 后果 /
-是否强制 / 词条。于是匹配层的输入从"kind + group_ref"变成"**一串词表定义**"，
+词条。于是匹配层的输入从"kind + group_ref"变成"**一串词表定义**"，
 输出从"命中词"变成"**命中的那些表**"（形状见设计 §13.1）。
 
 * ``match_lists(text, lists=...)`` —— 判定层入口：对每份给定的词表匹配它的词条，
@@ -44,6 +44,7 @@ import time
 from collections import OrderedDict
 from typing import Any, Mapping, Sequence
 
+from core import review_defaults as defaults
 from core import wordlist_norm as wn
 from core import zh_variants
 from core.keys import (
@@ -86,13 +87,13 @@ VERSION_CACHE_SECONDS = 5.0
 #: 那两条通道要把文本再归一/去噪两遍，成本与长度成正比。超过上限就**只用严格通道**
 #: 并计数上报（:attr:`WordMatcher.fuzzy_skipped_long`）—— 宁可少挡一条长消息，
 #: 也不让"每条消息多扫两遍"把事件循环拖慢。旋钮在 ``advanced.wordlist_fuzzy_max_chars``。
-DEFAULT_FUZZY_MAX_CHARS = 2000
+DEFAULT_FUZZY_MAX_CHARS = defaults.AUDIT_CHARS
 
 #: 单条消息在额外通道上的**扫描时间预算**（毫秒）。
 #:
 #: 超了就把本条的额外通道**放弃并计数**（:attr:`WordMatcher.fuzzy_budget_hits`），
 #: 不是抛异常、也不是静默变慢。旋钮在 ``advanced.wordlist_fuzzy_budget_ms``。
-DEFAULT_FUZZY_BUDGET_MS = 50.0
+DEFAULT_FUZZY_BUDGET_MS = 100.0
 
 
 def _hit_item(definition: Mapping[str, Any], hits: Sequence[str]) -> dict[str, Any]:
@@ -116,7 +117,6 @@ def _hit_item(definition: Mapping[str, Any], hits: Sequence[str]) -> dict[str, A
     return {
         "list_id": int(definition.get("id") or 0),
         "name": str(definition.get("name") or ""),
-        "force": bool(definition.get("force")),
         "recall": bool(definition.get("recall")),
         #: ★ 词表自己的第 4 类处置后果：**群内通知**（在群里说一句"命中词表 X"）。
         #: 它与群策略级的「群内警告」是**同一条动作**（``ActionKind.WARN``）——
@@ -129,7 +129,6 @@ def _hit_item(definition: Mapping[str, Any], hits: Sequence[str]) -> dict[str, A
             if definition.get("mute")
             else 0
         ),
-        "escalate_llm": bool(definition.get("escalate_llm")),
         "severity": int(definition.get("severity") or 0),
         "hit_count": len(hits),
         "hits": tuple(hits[:HITS_DISPLAY_MAX]),

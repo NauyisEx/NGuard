@@ -48,6 +48,7 @@ from typing import Any, Mapping, Sequence
 from core.log import get_logger
 from infra.sqlite_page import page_id_query
 from infra.sqlite_pagination_count import exact_page_count
+from infra.storage_pagination_stats import count_unfiltered
 from infra.sqlite_read import ReadBudgetExceeded, ReadCancelled, read_connection, read_snapshot
 
 _log = get_logger()
@@ -86,8 +87,8 @@ def _norm_direction(value: object) -> str:
 DEFAULT_MAX_PAYLOAD_CHARS = 512 * 1024
 
 #: 表内最多保留多少条。超出时**从最旧删**（保留期之外的先删）。
-#: 默认 20000 条 ≈ 按每条 4K 字估算约 80MB，对插件是可接受的量级。
-DEFAULT_MAX_ROWS = 20000
+#: 上限与保留天数共同约束原始消息，写入后通过分页计数器判断是否需要清理。
+DEFAULT_MAX_ROWS = 100_000
 
 #: ``extra`` 字段的字数上限（附件元信息，不该很大）。
 _MAX_EXTRA_CHARS = 32 * 1024
@@ -303,9 +304,7 @@ class RawMessageMixin:
             本次删除的条数（0 = 未触发上限，什么都没删）。
         """
         with self._lock:
-            total = int(
-                self._conn.execute("SELECT COUNT(*) FROM raw_messages").fetchone()[0]
-            )
+            total = count_unfiltered(self._conn, "raw_messages")
             if total <= max_rows:
                 return 0
             cut = total - max_rows

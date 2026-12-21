@@ -32,8 +32,7 @@
 ----------------
 补判可能发生在几十分钟之后，这期间群配置、实例白名单都可能变了。所以：
 * 群已不在配置里 / 审核被关 / 成员被加进免审 ⇒ **标 dropped 并记原因**（不动手）；
-* ``dry_run`` / ``only-report``（``notify_only``）⇒ **只判定不处置**（走
-  ``should_act`` 的既有语义：动作集已被决策层收窄成"最多通知"）。
+* 演练模式下只判定和记录。本群关闭审核或当前处于定时暂停时直接跳过补判。
 
 平台端口**如实取**
 ------------------
@@ -54,6 +53,7 @@ import time
 from typing import Any, Iterable, Mapping, Sequence
 
 from adapters.platform_ids import QQ_OFFICIAL_PLATFORMS
+from core import review_defaults as defaults
 from core import keys
 from core.context import (
     MATERIAL_RAW_PAYLOAD,
@@ -74,7 +74,7 @@ _log = get_logger()
 #: 与内部设置 schema 的默认值一致（读配置失败时按它们走，并留痕）。
 DEFAULT_INTERVAL_SECONDS = 15
 DEFAULT_TTL_MINUTES = 60
-DEFAULT_MAX_ROWS = 200
+DEFAULT_MAX_ROWS = 500
 DEFAULT_MAX_ATTEMPTS = 5
 
 #: 本功能消费的配置键（契约测试会核对它们都在 schema 里存在）。
@@ -379,8 +379,15 @@ async def _process_row(
         )
         return {"state": "dropped", "reason": "group_not_configured"}
     if not bool(getattr(policy, "review_enabled", True)):
-        await _mark_dropped(store, row_id, "group_review_disabled")
-        return {"state": "dropped", "reason": "group_review_disabled"}
+        if (
+            bool(getattr(policy, "review_schedule_enabled", False))
+            and not bool(getattr(policy, "review_schedule_active", True))
+        ):
+            reason = "group_review_schedule_inactive"
+        else:
+            reason = "group_review_disabled"
+        await _mark_dropped(store, row_id, reason)
+        return {"state": "dropped", "reason": reason}
     sender = str(row.get("sender_ref") or "")
     exempt = tuple(str(x) for x in (getattr(policy, "exempt_users", ()) or ()))
     if sender and sender in exempt:
@@ -637,7 +644,7 @@ def _materials_of(row: Mapping[str, Any], *, policy: Any) -> dict[str, Any]:
     """
     text = str(row.get("text") or "")
     rendered = str(row.get("raw_rendered") or "")
-    limit = int(getattr(policy, "collect_max_audit_chars", 8000) or 8000)
+    limit = int(getattr(policy, "collect_max_audit_chars", defaults.AUDIT_CHARS) or defaults.AUDIT_CHARS)
     audit_text = (rendered or text)[: max(256, limit)]
 
     entries = _entries_of(row)

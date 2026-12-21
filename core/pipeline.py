@@ -149,12 +149,10 @@ class GuardPipeline:
             self._note_invalid(reason)
             return PipelineOutcome(accepted=False, skip_reason=reason)
 
-        # ---- 记账点：**在分发之前** ----------------------------------------
-        # 去重 / 豁免 / 未配置群这些门都在**阶段之前**返回；记账若写在阶段里，
-        # 被跳过的消息就"既不送审、也不进任何记录" —— 上下文拼不出来、
-        # 连带撤回无从谈起、豁免成员永远进不了名录。
-        # 详见 core/history_sink.py 的真机因果链（原始留痕同因，见 core/raw_sink.py）。
-        if not remember_message(self._services, envelope):
+        # 分发和历史使用同一时刻的策略。停审期间的消息可以留痕，但不能进入
+        # 之后的审核上下文或连带撤回范围。
+        policy = self._resolve_policy(envelope, selftest)
+        if policy.review_enabled and not remember_message(self._services, envelope):
             self._note_skip("history_remember_failed")
         #: ⚠️ 名录会**落库**（``group_members``）。自检/模拟是"试算"，
         #: 用它那条探针身份去写名录既是**污染**、又让"不落记录"这句话变成假话
@@ -168,9 +166,6 @@ class GuardPipeline:
             except Exception as exc:
                 # 名录是**附加价值**，绝不允许它影响消息处理；但必须留痕（禁止静默）。
                 _log.warning("[N-Guard] 群成员记账异常（已忽略）：%s", type(exc).__name__)
-
-        # ---- L3 策略解析（分发与决策共用同一份快照）------------------------
-        policy = self._resolve_policy(envelope, selftest)
 
         # ---- L2 分发 -------------------------------------------------------
         plan, reason, handler, dispatch_notes = await self._dispatch(
@@ -464,7 +459,7 @@ class GuardPipeline:
         ):
             self._note_skip(f"command_permission_denied:{name}")
             # 文案是**单一来源常量**（core/commands.PERMISSION_DENIED_HINT）——
-            # 主干不许内联长文案，也不许这里与群内帮助各写一份（必然漂移）。
+            # 主干不许内联长文案，权限提示只从 core/commands 读取（避免文案漂移）。
             return await done(
                 PERMISSION_DENIED_HINT, status="denied", code="permission_denied"
             )

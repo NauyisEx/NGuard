@@ -101,6 +101,9 @@ class MuteMemberCommand:
     """`群守卫禁言 <秒数> @某人…` —— 禁言指定成员。**仅管理员。**"""
 
     name = "群守卫禁言"
+    command_group = "群成员管理"
+    command_group_order = 35
+    command_order = 20
     aliases = ()
     admin_only = True
     pattern = None
@@ -153,6 +156,9 @@ class UnmuteMemberCommand:
     """`群守卫解除禁言 @某人…` —— 等价于「群守卫禁言 0」，独立一条更好记。"""
 
     name = "群守卫解除禁言"
+    command_group = "群成员管理"
+    command_group_order = 35
+    command_order = 30
     aliases = ("群守卫解禁", "群守卫取消禁言")
     admin_only = True
     pattern = None

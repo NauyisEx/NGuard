@@ -8,16 +8,8 @@
 2. 用送审文本对每份表匹配（:meth:`infra.wordlist.WordMatcher.match_lists`）；
 3. 把"命中的那些表"写进 ``materials["wl_hits"]`` / ``materials["wl_hits_total"]``。
 
-**这里不判违规、不决定动作** —— 那是规则层（``core/rules/wordlist.py`` 的
-``WordListRule``，产出 VIOLATION）与决策层（WS-3b：强制/并集/短路）的事。
-本阶段只负责"把事实采集出来"，且**只放判定所需的元数据 + 命中词（≤5），
-不放消息正文**（不把群里的内容在我们这边再留一份）。
-
-为什么匹配放在**阶段**而不是规则里
-----------------------------------
-因为"命中"这个信号要被**多个消费方**用到：规则（判违规）、决策层（强制/动作/
-短路）、以及"告知大模型"（切换从严提示词）。规则之间不允许互相通信，所以信号
-统一在阶段产出、写进 ``materials``，各消费方按需读取。
+本阶段只收集命中表、动作以及用于记录的命中词。判定阶段确认违规并跳过模型，
+决策阶段将文字、OCR 和图片黑名单的命中动作合并。
 
 失败与截断一律**可见**
 ------------------------
@@ -33,11 +25,11 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping
 
+from core import review_defaults as defaults
 from core import keys, zh_variants
 from core.features import FeatureContext, FeatureSpec
 from core.log import get_logger
@@ -122,6 +114,22 @@ class WordlistStage:
         self._store = store
         self._settings = settings
 
+    def timeout_budget(self, context: Any) -> float:
+        """为可能串行的 OCR 留出每张图片的下载和识别时间。"""
+        if self._ocr is None or not self._setting_bool(keys.ADV_OCR_ENABLE, True):
+            return 10.0
+        urls = [a.url for a in context.envelope.attachments
+                if a.kind == AttachmentKind.IMAGE and a.url]
+        limit = self._setting_int(keys.ADV_OCR_MAX_IMAGES, 0)
+        if limit > 0:
+            urls = urls[:limit]
+        cached = {url for url, data in context.materials.get("image_bytes", ()) if data}
+        missing = sum(url not in cached for url in urls)
+        timeout = 15.0
+        if self._settings is not None:
+            timeout = self._settings.get_float(keys.ADV_OCR_TIMEOUT_SECONDS, timeout, minimum=1.0)
+        return 10.0 + missing * context.policy.image_timeout + len(urls) * timeout
+
     async def run(self, context: Any) -> StageResult:
         matcher = self._matcher
         if matcher is None:
@@ -155,7 +163,9 @@ class WordlistStage:
         if not subject.strip() and not ocr_defs:
             #: 没有文字可匹配、也没有勾选 OCR 表：如实说“空”，保持原行为。
             return self._empty(context, "wordlist:empty_text")
-        if ocr_defs and self._ocr is not None:
+        if ocr_defs and not self._setting_bool(keys.ADV_OCR_ENABLE, True):
+            notes.append("wordlist:ocr:disabled")
+        elif ocr_defs and self._ocr is not None:
             try:
                 ocr_hits, notes, ocr_done, ocr_skipped = await self._match_ocr(
                     context, matcher, ocr_defs
@@ -216,7 +226,7 @@ class WordlistStage:
                 try:
                     result = await self._media.fetch(
                         url,
-                        max_bytes=int(getattr(context.policy, "image_max_bytes", 5 * 1024 * 1024)),
+                        max_bytes=int(getattr(context.policy, "image_max_bytes", defaults.IMAGE_MB * 1024 * 1024)),
                         timeout=float(getattr(context.policy, "image_timeout", 10.0)),
                     )
                     if getattr(result, "ok", False):
@@ -432,7 +442,8 @@ def install(ctx: FeatureContext) -> None:
             store=store,
             settings=ctx.service("settings"),
         ),
-        after="collect",
+        # 复用已经取到的图片字节，OCR 命中也必须先于图片复读缓存判断。
+        after="image_hash" if any(s.name == "image_hash" for s in ctx.stages) else "collect",
     )
 
     # 抢先（先撤再审，规格 §12.3 ②）—— **必须挂在 judge 之前**：

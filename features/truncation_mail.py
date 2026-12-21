@@ -13,9 +13,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from core import keys
+from core import review_defaults as defaults
 from core.collect import (
     QUOTED_NOTICE_REASONS,
+    REASON_ATTACHMENTS_LIMIT,
     REASON_QUOTED_DROPPED,
     REASON_QUOTED_LIMITS,
     REASON_QUOTED_TEXT_LONG,
@@ -57,7 +58,7 @@ def build_truncation_mail(
     env = context.envelope
     policy = context.policy
     limits = Limits.from_settings(settings) if settings is not None else Limits()
-    audit_limit = int(getattr(policy, "collect_max_audit_chars", 8000) or 8000)
+    audit_limit = int(getattr(policy, "collect_max_audit_chars", defaults.AUDIT_CHARS) or defaults.AUDIT_CHARS)
     audit_text = str((context.materials or {}).get("audit_text") or "")
     summary_len = _summary_len(settings)
     summary = _summarise(env, audit_text, summary_len, reasons)
@@ -66,7 +67,9 @@ def build_truncation_mail(
     # 开头必须**一眼说清"审没审"**：用户把"没有被完整审核"读成了"没审"。
     # 正文侧没丢内容 ⇒ 明说"正文已完整审核，只是引用没一并送审"；
     # 正文侧丢了内容 ⇒ 明说"正文本身没读全"（这才是要紧的）。
-    if _body_incomplete(reasons):
+    if REASON_ATTACHMENTS_LIMIT in reasons:
+        headline = f"N-Guard 提醒，有 {env.omitted_attachments} 个附件超过采集上限，请人工复核。"
+    elif _body_incomplete(reasons):
         headline = (
             "N-Guard 提醒：本条消息的**正文没能完整送审** "
             "—— 发送者自己的内容有一部分**没有被审核**，请人工看一眼。"
@@ -93,9 +96,7 @@ def build_truncation_mail(
         f"  · 送审文本：{len(audit_text)} 字（上限 {audit_limit}）",
         "",
         "⚠️ 「没判违规」不等于没问题：没被送审的那部分没有被审到，请人工看一眼。",
-        f"（想收敛这类引用提醒：面板「邮件通知」里关掉「{QUOTE_SWITCH_TITLE}」——",
-        "  它只压**引用类**（引用被放弃 / 段数层数超限 / 引用单段过长）；",
-        "  **正文**被截断、送审文本超长这两类永远会照常通知。）",
+        f"如只想关闭引用提醒，可在「邮件通知」中关闭「{QUOTE_SWITCH_TITLE}」。正文和附件超限仍会通知。",
     ]
     if merged_count > 0:
         lines += ["", f"本群另有 {merged_count} 条同类情况已合并进这封通知。"]
@@ -153,6 +154,8 @@ def _explain_reasons(
     三回事，混着说就会让管理员对不上号（2026-10-07 的误报根因）。
     """
     out: list[str] = []
+    if REASON_ATTACHMENTS_LIMIT in reasons:
+        out.append(f"单条消息最多采集 {limits.max_attachments} 个附件，超过的部分未审核。")
     if REASON_TEXT_CLIPPED in reasons:
         out.append(
             "**本条正文过长**：超过了单段上限"

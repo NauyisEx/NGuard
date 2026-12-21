@@ -27,8 +27,9 @@
 
 from __future__ import annotations
 
-from typing import Mapping
+from typing import Any, Mapping
 
+from core import review_defaults as defaults
 from core import keys
 from core.actions.recall_context import DEFAULT_MAX_TARGETS, RecallContextAction
 from core.features import FeatureContext, FeatureSpec
@@ -59,8 +60,13 @@ def _build_history(services: Mapping[str, Any]) -> MessageHistory:
     settings = services.get("settings")
     if settings is None:
         return MessageHistory(enabled=False)
-    return MessageHistory(
-        enabled=True,
+    history = MessageHistory(clock=services.get("clock"))
+    configure_history(history, settings)
+    return history
+
+
+def configure_history(history: MessageHistory, settings: Any) -> None:
+    history.configure(
         max_per_sender=settings.get_int(
             keys.ADV_HISTORY_MAX_PER_SENDER,
             DEFAULT_MAX_PER_SENDER,
@@ -72,13 +78,20 @@ def _build_history(services: Mapping[str, Any]) -> MessageHistory:
             minimum=60,
         ),
         text_len=settings.get_int(
-            keys.ADV_LIMITS_MAX_TEXT_CHARS, 4000, minimum=64),
-        clock=services.get("clock"),
+            keys.ADV_LIMITS_MAX_TEXT_CHARS, defaults.TEXT_CHARS, minimum=64),
     )
+
+
+async def _load_history_settings(services: Mapping[str, Any]) -> None:
+    history = services.get("history")
+    settings = services.get("settings")
+    if isinstance(history, MessageHistory) and settings is not None:
+        configure_history(history, settings)
 
 
 def install(ctx: FeatureContext) -> None:
     ctx.declare_keys(*CONTEXT_CONFIG_KEYS)
+    ctx.on_startup("history_settings", _load_history_settings)
 
     history = ctx.service("history")
     if history is None:

@@ -65,7 +65,7 @@ from infra.storage_wordlists import WordListDefMixin, migrate_wordlists_v2
 # OCR 结果（每图一条，供盘查；保留期跟随 raw）
 from infra.storage_ocr import OcrResultMixin
 # 一次性配置值迁移：逻辑在独立模块（本文件已超 400 行预算，按纪律不再往里堆）。
-from infra.settings_migration import migrate_settings_defaults
+from infra.settings_migration import migrate_moderation_actions, migrate_settings_defaults
 from infra.storage_words import (
     KV_WORDLIST_VERSION,
     WORD_KIND_BLACKLIST,
@@ -357,25 +357,16 @@ CREATE TABLE IF NOT EXISTS word_list_defs (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     name          TEXT    NOT NULL UNIQUE,
     enabled       INTEGER NOT NULL DEFAULT 1,
-    force         INTEGER NOT NULL DEFAULT 0,
     recall        INTEGER NOT NULL DEFAULT 0,
     notify        INTEGER NOT NULL DEFAULT 0,
     mute          INTEGER NOT NULL DEFAULT 0,
     mute_seconds  INTEGER NOT NULL DEFAULT 600,
-    escalate_llm  INTEGER NOT NULL DEFAULT 0,
     severity      INTEGER NOT NULL DEFAULT 10,
     global_scope  INTEGER NOT NULL DEFAULT 1,
     builtin       INTEGER NOT NULL DEFAULT 0,
     created_at    REAL    NOT NULL,
     updated_at    REAL    NOT NULL,
-    --: 词表自己的第 4 类后果：**群内通知**（0/1，v0.64.0 实现期新增 2026-10-13）。
-    --: ⚠️ 位置刻意放在**最后**：``ALTER TABLE ADD COLUMN`` 只能追加到末尾，
-    --: 这样"全新安装"与"从旧 dev 库升级"两条路的列序**完全一致**（同 raw_messages.recalled_at）。
-    --:
-    --: 为什么它必须存在：词表的「后果」原本只有 撤回/通知管理员/禁言 ——
-    --: 而群内警告（``WARN``）是**群策略级**的，一旦词表勾了「强制」，动作集就只剩
-    --: 词表自己那几个，**群里的警告反而发不出去了**（这是实现现状，不是 bug）。
-    --: ⇒ "词表命中后**在群里说一句**"必须成为**词表自己的后果**（由用户在词表上显式勾选）。
+    --: 警告按表勾选，文案沿用本群的群内警告文案。
     --: 群内文案复用群策略里的「群内警告文案」—— ``{category}`` 对词表命中就是
     --: 「命中词表「<表名>」」（由 core/rules/wordlist.py 填），表名自动出现；
     --: **命中词（hits）一个字都不进群内文本**（用户 2026-10-04 立的规，见 core/actions/warn.py）。
@@ -414,13 +405,11 @@ CREATE TABLE IF NOT EXISTS image_list_defs (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     name          TEXT    NOT NULL UNIQUE,
     enabled       INTEGER NOT NULL DEFAULT 1,
-    force         INTEGER NOT NULL DEFAULT 0,
     recall        INTEGER NOT NULL DEFAULT 1,
     notify        INTEGER NOT NULL DEFAULT 0,
     warn          INTEGER NOT NULL DEFAULT 0,
     mute          INTEGER NOT NULL DEFAULT 0,
     mute_seconds  INTEGER NOT NULL DEFAULT 600,
-    escalate_llm  INTEGER NOT NULL DEFAULT 0,
     severity      INTEGER NOT NULL DEFAULT 10,
     global_scope  INTEGER NOT NULL DEFAULT 1,
     builtin       INTEGER NOT NULL DEFAULT 0,
@@ -460,7 +449,9 @@ CREATE TABLE IF NOT EXISTS image_list_items (
     --: 同一张图可以同时存在于**多张表**（不同后果），所以唯一键是 (表, 哈希)。
     PRIMARY KEY (list_id, hash)
 );
--- 索引理由：词条读路径恒为"某份表 + 只看启用的"，故走 (list_id, enabled)。
+-- 仅索引有感知指纹的条目。精确匹配直接使用表的复合主键。
+CREATE INDEX IF NOT EXISTS idx_image_items_phash_recent
+    ON image_list_items(list_id, created_at DESC) WHERE phash <> '';
 -- 断网补偿判定队列（2026-10-17）：断网期间模型判不了的消息**不丢**，网络恢复后补判。
 --
 -- 为什么快照必须**自包含**（存文本 / 上下文条目 / 词表命中 / 原始结构，不只存外键）：
@@ -1645,6 +1636,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     # ``_load_plugin_settings`` **之前**（见 features/services_feature.py 的
     # on_startup 顺序），所以抬高的值会被随后的"读库"看到、当场生效。
     migrate_settings_defaults(conn)
+    migrate_moderation_actions(conn)
     # 新词表系统（v0.64.0）：把旧 ``word_lists`` 词条搬进新三表 + 建内置表。
     # **幂等**（用 kv 标记），且**失败不影响启动** —— 旧表原样保留，回退无碍。
     # 这一步只在"已经有旧数据"的库里做事；全新库只是建出三份内置空表。

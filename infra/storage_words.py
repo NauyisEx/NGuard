@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 from core.log import get_logger
 from infra.storage_hashes import SCOPE_GLOBAL

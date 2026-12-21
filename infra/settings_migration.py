@@ -41,7 +41,7 @@ from core.log import get_logger
 
 _log = get_logger()
 
-__all__ = ["DEFAULT_BUMPS", "SETTINGS_MIGRATION_KEY", "migrate_settings_defaults"]
+__all__ = ["DEFAULT_BUMPS", "SETTINGS_MIGRATION_KEY", "migrate_settings_defaults", "migrate_moderation_actions"]
 
 #: 一次性迁移的标记键（写在 ``kv`` 表）。含义："**旧默认值已经被抬过了**"，
 #: 于是此后再遇到"值等于旧默认"也**不再动它**（用户改得回去）。
@@ -170,3 +170,78 @@ def migrate_settings_defaults(conn: sqlite3.Connection) -> list[str]:
                     new_default,
                 )
     return bumped
+
+
+def migrate_moderation_actions(conn: sqlite3.Connection) -> None:
+    """删除旧处置模式，保留原先的邮件通知，避免重新启用被遮蔽的普通处罚。
+
+    分群的继承关系是群覆盖 → 模板 → 内置默认。旧全局模式只用于无群策略层的路径。
+    在同一个事务中先写动作再删模式，只有该字段的群也必须保持「已配置」。
+    """
+    field = "enforcement_mode"
+    settings = dict(conn.execute(
+        "SELECT key, value FROM plugin_settings WHERE key IN (?, 'group_template')",
+        (field,),
+    ))
+
+    def read_legacy_setting(raw: str) -> Any:
+        try:
+            return json.loads(raw)
+        except (TypeError, ValueError):
+            # 兼容早期纯文本枚举。损坏的模板保留原值，不能阻断整个插件启动。
+            return raw
+
+    def was_notify_only(value: Any) -> bool:
+        return str(value or "").strip().lower() == "notify_only"
+
+    template = read_legacy_setting(settings.get("group_template", "{}"))
+    if not isinstance(template, dict):
+        template = {}
+    template_has_mode = field in template
+    old_template_mode = template.pop(field, None)
+    inherit_notify = was_notify_only(old_template_mode)
+    old_actions = template.get("actions", "warn,recall,notify")
+    if isinstance(old_actions, list):
+        old_actions = ",".join(str(item) for item in old_actions)
+
+    modes = dict(conn.execute(
+        "SELECT group_ref, value FROM group_policies WHERE field = ?", (field,)
+    ))
+    if modes or inherit_notify:
+        explicit = {row[0] for row in conn.execute(
+            "SELECT group_ref FROM group_policies WHERE field = 'actions'"
+        )}
+        # 删除模式后已有其他覆盖项的普通群仍然跟随模板，不能把当前默认值写死。
+        configured = {row[0] for row in conn.execute(
+            "SELECT DISTINCT group_ref FROM group_policies WHERE field <> ?", (field,)
+        )}
+        changes = []
+        for group in modes.keys() | (explicit if inherit_notify else set()):
+            if was_notify_only(modes.get(group, old_template_mode)):
+                changes.append((group, "notify"))
+            elif group not in explicit and (inherit_notify or group not in configured):
+                changes.append((group, str(old_actions)))
+        conn.executemany(
+            "INSERT INTO group_policies(group_ref,field,value,updated_at) "
+            "VALUES (?, 'actions', ?, strftime('%s','now')) "
+            "ON CONFLICT(group_ref,field) DO UPDATE SET value=excluded.value, "
+            "updated_at=excluded.updated_at",
+            changes,
+        )
+        conn.execute("DELETE FROM group_policies WHERE field = ?", (field,))
+
+    if template_has_mode:
+        if inherit_notify:
+            template["actions"] = "notify"
+        conn.execute(
+            "UPDATE plugin_settings SET value=? WHERE key='group_template'",
+            (json.dumps(template, ensure_ascii=False),),
+        )
+    if field in settings:
+        if was_notify_only(read_legacy_setting(settings[field])):
+            conn.execute(
+                "INSERT INTO plugin_settings(key, value) VALUES ('actions', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (json.dumps(["notify"]),),
+            )
+        conn.execute("DELETE FROM plugin_settings WHERE key = ?", (field,))

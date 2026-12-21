@@ -18,7 +18,7 @@ from typing import Any, Mapping
 
 from core import keys
 from core import wordlist_norm as wn
-from core.policy import MODE_NOTIFY_ONLY, from_global
+from core.policy import from_global
 from features.webui_groups_view import build_groups
 #: 群标识 → 可读名（备注/平台群名）与 images / violations / ops 三个视图**共用同一份**
 #: 取数（定义在 ``webui_view_common``），避免"同一个群在 A 页有名字、在 B 页是 openid"。
@@ -163,8 +163,7 @@ async def build_overview(services: Mapping[str, Any]) -> dict[str, Any]:
 # * ``status.dry_run_groups``    —— 群配置**没有** ``dry_run`` 字段（该开关只有全局
 #   一份，见 infra/groupfields.FIELD_SPECS），因此拿不到 ⇒ 恒为 ``None``；
 #   前端按"未知"显示，不猜；
-# * ``status.observe_only_groups`` —— 群配置里 ``enforcement_mode=notify_only``
-#   （面板叫「只上报」）的**显式覆盖**数；只数群自己写过的值，模板默认不算；
+# * 定时暂停与审核关闭分开统计，普通违规仅记录按当前群策略统计。
 # * ``status.model``             —— 配置与服务加载状态，不做网络探测：
 #   ``global_provider``/``global_fallback`` 是插件级默认；``group_override_count`` /
 #   ``group_provider_count`` / ``group_fallback_total`` / ``vision_override_count``
@@ -270,11 +269,11 @@ async def _overview_status(services: Mapping[str, Any]) -> dict[str, Any]:
         "groups": {
             "configured": None, "bound": None, "review_enabled": None,
             "local_only": None, "llm_enabled": None, "review_disabled": None,
-            "dry_run_groups": None, "observe_only_groups": None,
+            "dry_run_groups": None, "record_only_groups": None,
+            "review_scheduled_pause": None,
         },
         "dry_run": None,
         "dry_run_groups": None,
-        "observe_only_groups": None,
         "model": {},
     }
     # ① 平台连接状态：直接复用操作台那份判据（两处各写一份必然漂移）
@@ -293,7 +292,7 @@ async def _overview_status(services: Mapping[str, Any]) -> dict[str, Any]:
     settings = _service(services, "settings")
     policies = _service(services, "group_policies")
 
-    # ② 已配置群数 + 群标识列表（用于数「只上报」）
+    # 已配置的群及其标识
     refs: tuple[str, ...] = ()
     try:
         layer = getattr(policies, "layer", None)
@@ -342,23 +341,6 @@ async def _overview_status(services: Mapping[str, Any]) -> dict[str, Any]:
         except Exception:  # noqa: BLE001
             status["dry_run"] = None
 
-    # ⑤ 「只上报」群数：只数群配置里**显式**写过 enforcement_mode 的那些
-    if policies is not None and refs:
-        overrides_of = getattr(policies, "overrides", None)
-        if callable(overrides_of):
-            count = 0
-            for ref in refs:
-                try:
-                    overrides = overrides_of(ref) or {}
-                except Exception:  # noqa: BLE001
-                    continue
-                try:
-                    if str(overrides.get("enforcement_mode") or "") == MODE_NOTIFY_ONLY:
-                        count += 1
-                except Exception:  # noqa: BLE001
-                    continue
-            status["observe_only_groups"] = count
-
     # Count the policy that the message pipeline would actually apply to each
     # bound group. A policy row alone does not mean review is enabled.
     if bound_refs is not None and settings is not None and policies is not None:
@@ -374,18 +356,21 @@ async def _overview_status(services: Mapping[str, Any]) -> dict[str, Any]:
                     "llm_model_missing": 0,
                     "review_disabled": 0,
                     "dry_run_groups": 0,
-                    "observe_only_groups": 0,
+                    "record_only_groups": 0,
+                    "review_scheduled_pause": 0,
                 }
                 for ref in bound_refs:
                     effective = apply_policy(
                         baseline, SimpleNamespace(group_ref=ref), settings
                     )
-                    active = bool(
+                    available = bool(
                         getattr(effective, "enabled", False)
                         and getattr(effective, "group_configured", False)
-                        and getattr(effective, "review_enabled", False)
                     )
-                    if not active:
+                    if available and not getattr(effective, "review_schedule_active", True):
+                        counts["review_scheduled_pause"] += 1
+                        continue
+                    if not available or not getattr(effective, "review_enabled", False):
                         counts["review_disabled"] += 1
                         continue
                     counts["review_enabled"] += 1
@@ -401,11 +386,10 @@ async def _overview_status(services: Mapping[str, Any]) -> dict[str, Any]:
                         counts["local_only"] += 1
                     if bool(getattr(effective, "dry_run", False)):
                         counts["dry_run_groups"] += 1
-                    if str(getattr(effective, "enforcement_mode", "")) == MODE_NOTIFY_ONLY:
-                        counts["observe_only_groups"] += 1
+                    if not getattr(effective, "actions", ()):
+                        counts["record_only_groups"] += 1
                 status["groups"].update(counts)
                 status["dry_run_groups"] = counts["dry_run_groups"]
-                status["observe_only_groups"] = counts["observe_only_groups"]
                 missing_llm_model_groups = counts["llm_model_missing"]
             except Exception:  # noqa: BLE001 preserve unknown rather than report a false zero
                 pass

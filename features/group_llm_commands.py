@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from core.commands import CommandContext, CommandResult
 from infra.groupref import UNBOUND_REASON, binding_state
 
@@ -18,6 +16,9 @@ class _GroupLlmCommand:
     def __init__(self, *, enabled: bool) -> None:
         self.enabled = bool(enabled)
         self.name = "群守卫启用大模型" if self.enabled else "群守卫停用大模型"
+        self.command_group = "审核开关"
+        self.command_group_order = 10
+        self.command_order = 10 if self.enabled else 20
         self.help = f"群内发送「{self.name}」"
         self.detail = (
             ("开启" if self.enabled else "关闭")
@@ -62,23 +63,31 @@ class _GroupLlmCommand:
                 )
             if not written:
                 return CommandResult("本群大模型审核开关保存失败，请检查存储状态。", "failed", "write_failed")
+            if target:
+                # 关闭期间只跑过本地规则的内容需要重新交给模型审核。
+                from features.cache_feature import drop_dedup_cache
+
+                drop_dedup_cache(ctx.services, group_ref)
             code = "enabled" if target else "disabled"
 
         rule_flags = getattr(ctx.policy, "rule_flags", {})
         global_llm_enabled = bool(
             rule_flags.get("llm", True) if hasattr(rule_flags, "get") else True
         )
-        effective = global_llm_enabled and target
-        if target and not effective:
-            text = (
-                "已开启本群的大模型审核。当前全局大模型总开关仍处于关闭状态，"
-                "全局开关开启后本群设置会立即生效。"
-            )
+        review = bool(getattr(ctx.policy, "review_enabled", True))
+        effective = global_llm_enabled and target and review
+        if target and not global_llm_enabled:
+            text = "已开启本群的大模型审核，当前全局大模型开关已关闭。"
             code = "enabled_global_off"
         elif target:
             text = "已开启本群的大模型审核。"
         else:
-            text = "已停用本群的大模型审核，本地词表、规则和图片黑名单继续按原设置工作。"
+            text = "已停用本群的大模型审核。"
+            if review:
+                text += "本地词表、规则和图片黑名单继续按原设置工作。"
+        if not review:
+            text += ("当前不在审核时段内。" if not getattr(ctx.policy, "review_schedule_active", True)
+                     else "本群审核总开关已关闭。")
 
         return CommandResult(
             text,

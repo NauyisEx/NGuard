@@ -60,6 +60,7 @@ from __future__ import annotations
 
 from typing import Any, Iterable, Mapping
 
+from . import review_defaults as defaults
 from . import keys
 #: 退避阶梯与断网预算的**唯一实现**在 core（2026-10-18 从 infra 搬回）。
 #: 领域层不许反向依赖 infra —— 见 _phash_lab/static_check.py 的层依赖判据。
@@ -133,7 +134,7 @@ def mail_timeout(settings: Any) -> float:
 def judge_timeout(settings: Any) -> float:
     """**单次**模型调用超时（``advanced.judge_timeout_seconds``）。"""
     return _float_setting(
-        settings, keys.ADV_JUDGE_TIMEOUT_SECONDS, 12.0, minimum=1.0)
+        settings, keys.ADV_JUDGE_TIMEOUT_SECONDS, defaults.JUDGE_TIMEOUT, minimum=1.0)
 
 
 def recall_context_max(settings: Any) -> int:

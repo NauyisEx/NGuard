@@ -81,10 +81,7 @@ class OverviewStatsMixin:
     #   （"今天 00:00 起"），不另算滚动 24 小时；
     # * 全部**只读**、持同一把锁；任何查询失败返回 ``None``（由 features 层
     #   降级成 None/空值），**绝不抛** —— 总览不许因一个统计失败而整页空白；
-    # * ``action_evidence`` **不筛 dry_run**：动作阶段在演练 / 只上报时本就不会
-    #   执行平台动作，表里的行都是真实执行结果；筛掉反而会把「只上报」的
-    #   邮件通知漏计（那种行的 dry_run 可能为 0 也可能为 1，语义已由动作自己
-    #   在结果里说明）。
+    # 动作证据包含邮件等执行结果，按实际记录统计。
 
     async def overview_action_stats(
         self, *, day_start: float, now: float | None = None

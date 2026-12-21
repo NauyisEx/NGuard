@@ -103,6 +103,8 @@ _ARCHIVE_EXACT: frozenset[str] = frozenset(
         # 这类消息记下来了。若不落盘，「群守卫撤回」在这个群里会**永远**报
         # "查不到记录"（命令通道是通的、功能却必然失败 —— 正是今天这个形态）。
         "group_review_disabled",
+        # 每日定时审核时段之外：不做判定，但本群消息仍留痕。
+        "group_review_schedule_inactive",
     }
 )
 

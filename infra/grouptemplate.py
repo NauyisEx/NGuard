@@ -95,9 +95,7 @@ async def save_template(
 ) -> tuple[int, dict[str, str]]:
     """校验 → 写入 ``plugin_settings`` 的单个键。返回 ``(成功条数, {字段: 失败原因})``。
 
-    **不为部分失败做"整体回滚"**：非法字段逐项报错，合法项照存 ——
-    这比"有一个错就什么都不存"更符合直觉（用户改十项、错一项，不该丢掉九项）。
-    但写入失败（存储异常）必须如实回报，绝不允许"接口返回成功其实没写进去"。
+    时段或执行动作非法时拒绝整份模板，避免覆盖已有保护。其他非法字段逐项报错。
     """
     values = dict(fields or {})
     # 体积上限：先于任何解析，避免有人用超大对象耗尽内存与存储。
@@ -107,7 +105,7 @@ async def save_template(
         return 0, {str(name): "存储未就绪" for name in values}
 
     encoded, errors = parse_template(values)
-    if not encoded:
+    if not encoded or any(key.startswith("review_schedule_") or key == "actions" for key in errors):
         return 0, errors
     try:
         written = int(await store.save_settings({TEMPLATE_KEY: encoded}))
@@ -186,6 +184,17 @@ async def apply_template_to_group(store: Any, group_ref: str) -> int:
     if store is None or not group:
         return 0
     template = await load_template(store)
+    batch = getattr(store, "set_group_policies", None)
+    if callable(batch):
+        values = {str(name): _encode(value) for name, value in template.items()
+                  if name and value is not None}
+        try:
+            if await batch(group, values or {"review_enabled": "1"}):
+                return len(values)
+        except Exception as exc:
+            _log.warning("[N-Guard] 写入群 %s… 的模板失败：%s", group[:12], type(exc).__name__)
+        return 0
+
     written = 0
     for name, value in (template or {}).items():
         key = str(name or "")

@@ -7,16 +7,16 @@
 * 控制台面板的「群内命令」标签页（HTTP 路由 ``commands/list``）；
 * 打错命令时的管理员提示（见 :mod:`features.command_hint`）。
 
-（群内 ``群守卫帮助`` 命令自 2026-10-11 起**不再注册**；本模块保留
-:class:`HelpCommand` 与 :func:`render_command_list`，供契约测试与提示逻辑复用。）
+管理员在群里输入 ``群守卫帮助`` 时会收到一条简短的可用命令提示。
+完整说明仍由控制台「群内命令」页提供。
 
 **所有消费者必须来自同一处。** 各写一份清单的话，加一条命令就得记得改两个地方，
 迟早漂移 —— 表现为"面板上有、提示里没有"或反过来。所以这里把注册表的
 ``describe()`` 包一层，谁都不许再手抄命令名。
 
-零硬编码
+清单来源
 --------
-本模块**不含任何命令名**。清单完全来自 ``CommandRegistry.describe()``；
+可用命令清单完全来自 ``CommandRegistry.describe()``；
 连"这条命令需要管理员"的判断也不做 —— 那是注册表按 ``admin_only`` 给的人话
 （``WHO_ADMIN`` / ``WHO_ANYONE``）。前端只负责把后端给的字符串画出来。
 """
@@ -35,9 +35,9 @@ _log = get_logger()
 #: 因为旧项目里用户问得最多的就是"为什么我发了没反应"。
 HOW_TO_TRIGGER: tuple[str, ...] = (
     "以命令开头就会触发（不必 @机器人，也不必加 /）",
-    "命令后面可以接参数或闲聊，例如「群守卫我是谁 看看我是谁」",
-    "私聊只响应绑定类命令（群守卫新建绑定 / 群守卫撤销绑定）；其余命令只在群里生效",
-    "绑定码是个例外：那是一串裸码，在目标群里发出来就自动识别",
+    "带参数的命令按本页示例填写",
+    "管理员输入「群守卫帮助」会收到简短命令提示，完整用法见控制台「群内命令」页",
+    "群绑定在控制台生成绑定码，再到目标群发送；绑定码是设置凭据，不是普通群命令",
 )
 
 #: 权限口径的唯一人话表述。与 ``core.commands.is_admin`` 保持同一口径：
@@ -74,7 +74,11 @@ class CommandCatalog:
         if not callable(getter):
             return []
         try:
-            return list(getter())
+            return [
+                row
+                for row in getter()
+                if isinstance(row, Mapping) and row.get("catalog_visible", True)
+            ]
         except Exception as exc:
             # 取数失败不该让整页/整条回复崩掉，但也不能静默 —— 记一条。
             _log.warning("[N-Guard] 读取命令清单失败：%s", type(exc).__name__)
@@ -123,25 +127,53 @@ def _brief(help_text: str) -> str:
 def render_command_list(catalog: "CommandCatalog") -> str:
     """把命令清单渲染成群内可读的一段文本。
 
-    ★ 抽成公共函数（2026-10-11）：这段原来只属于 ``群守卫帮助``，
-    而该命令已按用户要求**删除**；但"列出可用命令"这件事还有两个用处 ——
-    打错命令时的提示（见 :mod:`features.command_hint`）与面板的「群内命令」页。
-    **一份实现、一处维护**（抄第二份必然与清单漂移）。
+    可用命令清单从同一注册表生成，并按功能分组。
     """
     rows = catalog.describe()
     lines = ["【N-Guard 命令】"]
     if not rows:
         lines.append("（暂时读不到命令清单，请检查插件日志）")
+    groups: dict[str, list[Mapping[str, Any]]] = {}
     for row in rows:
-        name = str(row.get("name") or "")
-        aliases = row.get("aliases") or []
-        suffix = ("（别名：" + "、".join(str(a) for a in aliases) + "）") if aliases else ""
-        who = _who_label(row)
-        lines.append(f"· {name}{suffix}　[{who}]　{_brief(str(row.get('help') or ''))}")
+        if isinstance(row, Mapping):
+            groups.setdefault(str(row.get("group") or "其他"), []).append(row)
+    for group_name, group_rows in groups.items():
+        lines.append(f"\n【{group_name}】")
+        for row in group_rows:
+            name = str(row.get("name") or "")
+            aliases = row.get("aliases") or []
+            suffix = ("（别名：" + "、".join(str(a) for a in aliases) + "）") if aliases else ""
+            who = _who_label(row)
+            lines.append(f"· {name}{suffix}　[{who}]　{_brief(str(row.get('help') or ''))}")
     lines.append("")
     lines.append("触发：" + HOW_TO_TRIGGER[0])
     lines.append("权限：" + PERMISSION_RULE)
     return _clamp(lines)
+
+
+def render_command_hint(catalog: "CommandCatalog") -> str:
+    """按功能分组，生成用于管理员命令提示的短清单。"""
+
+    rows = catalog.describe()
+    groups: dict[str, list[str]] = {}
+    for row in rows:
+        if not isinstance(row, Mapping) or row.get("pattern"):
+            continue
+        name = str(row.get("name") or "").strip()
+        if name and name != "群守卫帮助":
+            group = str(row.get("group") or "其他").strip() or "其他"
+            groups.setdefault(group, []).append(name)
+    if not groups:
+        return "（暂时读不到可用命令，请查看控制台「群内命令」页）"
+    lines = ["可用命令（群聊）："]
+    for group, names in groups.items():
+        line = f"{group}：" + "、".join(names)
+        if sum(len(item) + 1 for item in lines) + len(line) > 520:
+            lines.append("其余命令和参数示例见控制台「群内命令」页。")
+            break
+        lines.append(line)
+    lines.append("完整用法见控制台「群内命令」页。")
+    return "\n".join(lines)
 
 
 def _who_label(row: Mapping[str, Any]) -> str:
@@ -154,21 +186,16 @@ def _who_label(row: Mapping[str, Any]) -> str:
 
 
 class HelpCommand:
-    """`群守卫帮助` —— 在群里回一份**从注册表生成**的命令清单。
-
-    ⚠️ **2026-10-11 起不再注册**（用户要求精简群内命令）。
-    这个类保留只为两件事：① 契约测试仍能对着它断言渲染逻辑；
-    ② 渲染已经抽成 :func:`render_command_list`，被"打错提示"复用。
-    """
+    """兼容入口，渲染与错命令提示一致的短命令清单。"""
 
     name = "群守卫帮助"
     aliases = ()
     admin_only = False
     pattern = None
-    help = "用法：群守卫帮助 —— 列出群内全部命令与权限"
+    help = "管理员输入群守卫帮助时会收到可用命令提示"
     #: 详细说明（面板「群内命令」页会显示）。
     detail = (
-        "列出群里能用的**全部命令**与各自权限（谁能用）。在群里直接发即可，任何人可用。\n"
+        "生成简短的分组命令提示。完整参数示例和权限见控制台「群内命令」页。\n"
     )
     #: 可直接照抄的群内消息（面板会逐条列出）。
     examples = (
@@ -179,7 +206,7 @@ class HelpCommand:
         self._catalog = catalog
 
     async def run(self, ctx: CommandContext) -> str:
-        return render_command_list(self._catalog)
+        return render_command_hint(self._catalog)
 
 
 def _clamp(lines: list[str]) -> str:
@@ -222,9 +249,7 @@ def install(ctx: FeatureContext) -> None:
         return
     # 绑活注册表：命令在整个装配期陆续注册，运行期取数才拿得全。
     catalog.attach(ctx.commands)
-    #: ⚠️ 2026-10-11 起**不再注册群内 `群守卫帮助` 命令**（用户要求精简）。
-    #: 但**目录服务保留** —— 面板的「群内命令」页要读它；打错命令时的提示也要用它列清单。
-    #: （删的只是"群里发帮助"这个入口，不是"知道有哪些命令"的能力。）
+    #: 命令清单供控制台目录和管理员的简短群内提示共同使用。
 
 
 COMMAND_CATALOG_FEATURE = FeatureSpec(
@@ -244,4 +269,6 @@ __all__ = [
     "build_commands",
     "install",
     "provide",
+    "render_command_hint",
+    "render_command_list",
 ]

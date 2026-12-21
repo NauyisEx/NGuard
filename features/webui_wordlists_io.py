@@ -110,7 +110,10 @@ def _json_records(payload: Any) -> list[dict[str, Any]]:
             records.append({"name": "", "fields": None, "words": [item]})
         elif isinstance(item, Mapping):
             records.append({"name": str(item.get("name") or ""),
-                            "fields": {k: v for k, v in item.items() if k != "words"},
+                            "fields": {k: item[k] for k in (
+                                "enabled", "recall", "notify", "warn", "mute", "mute_seconds",
+                                "severity", "global_scope", "ocr_image_text", "match_level", "targets",
+                            ) if k in item},
                             "words": list(item.get("words") or [])})
     return records
 
@@ -491,12 +494,11 @@ def _def_fields(fields: Mapping[str, Any] | None) -> dict[str, Any]:
     """从 JSON 记录里挑出词表定义字段（缺省用数据层默认）。"""
     f = fields or {}
     out: dict[str, Any] = {
-        "enabled": bool(f.get("enabled", True)), "force": bool(f.get("force", False)),
+        "enabled": bool(f.get("enabled", True)),
         "recall": bool(f.get("recall", False)), "notify": bool(f.get("notify", False)),
         "warn": bool(f.get("warn", False)),
         "mute": bool(f.get("mute", False)),
         "mute_seconds": int(f.get("mute_seconds", 600) or 0),
-        "escalate_llm": bool(f.get("escalate_llm", False)),
         "severity": int(f.get("severity", 10) or 0),
         "global_scope": bool(f.get("global_scope", True)),
         #: ★ v0.71.0：每张文字词表的 OCR 开关（文件没带该键时默认不勾）。

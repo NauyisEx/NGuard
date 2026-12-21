@@ -187,13 +187,11 @@ def build_wordlist_handlers(
             "list_id": list_id,
             "name": name,
             "enabled": _as_bool(data.get("enabled"), True),
-            "force": _as_bool(data.get("force"), False),
             "recall": _as_bool(data.get("recall"), False),
             "warn": _as_bool(data.get("warn"), False),
             "notify": _as_bool(data.get("notify"), False),
             "mute": _as_bool(data.get("mute"), False),
             "mute_seconds": _as_int(data.get("mute_seconds"), 600),
-            "escalate_llm": _as_bool(data.get("escalate_llm"), False),
             "severity": _as_int(data.get("severity"), 10),
             "global_scope": global_scope,
         }

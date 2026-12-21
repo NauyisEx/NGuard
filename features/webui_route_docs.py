@@ -25,7 +25,7 @@ ROUTE_DESCRIPTIONS: Mapping[str, str] = {
     "violations/count": "违规记录：按当前筛选精确统计总量（异步读取）",
     "violations/groups": "违规记录：筛选用群清单（独立加载）",
     "evidence/count": "动作证据：按当前群精确统计总量（异步读取）",
-    "words/lists": "词表：全部词表（名字/词条数/生效范围/后果/强制）",
+    "words/lists": "词表：全部词表（名字/词条数/生效范围/命中动作）",
     "imagelists/list": "图片黑名单：全部表（名字/条目数/生效范围/后果/pHash 阈值）",
     "imagelists/items": "图片黑名单：某张表的条目（分页）",
     "imagelists/export": "图片黑名单：导出某张表（json / csv）",

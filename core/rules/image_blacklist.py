@@ -25,15 +25,14 @@
 
 * 去重按**表**：一条消息里的多张图命中同一张表，那是"一张表命中"，
   不是"命中两次"（否则动作重复、表名重复）；
-* 命中表经 ``RuleResult.hit_lists`` 交给决策层（形状与词表侧的 ``wl_hits``
-  一致），由 ``core.decision.wordlist_summary`` 统一做
-  "**动作并集 / force 强制 / 禁言取最大 / 只上报收窄**"——两边共用一套语义，
-  免得"图片表的勾选"和"词表勾选"在真机上表现不一样；
+* 命中表经 ``RuleResult.hit_lists`` 交给决策层，与文字词表合并动作和禁言时长；
 * ``severity`` 取命中表里的最大值；表里没设（``0``）才用规则级默认值
   （``advanced.severity_image_black``）。
 """
 
 from __future__ import annotations
+
+from ..rule_names import RULE_IMAGE_BLACKLIST
 
 from typing import Any, Mapping, Sequence
 
@@ -63,7 +62,7 @@ DEFAULT_MATCH_ROWS = 20000
 class ImageBlacklistRule(BaseRule):
     """命中图片哈希黑名单即判违规。"""
 
-    name = "image_blacklist"
+    name = RULE_IMAGE_BLACKLIST
     enabled_path = keys.IMAGE_BLACKLIST_ENABLE
     default_enabled = True
     default_severity = DEFAULT_SEVERITY
@@ -154,7 +153,7 @@ class ImageBlacklistRule(BaseRule):
 
     @staticmethod
     def _row_budget(ctx: RuleContext) -> int:
-        """读"每轮比对最多取多少条"（``advanced.image_list_match_rows``）。
+        """读取每轮相似图片比对的条数上限（``advanced.image_list_match_rows``）。
 
         读不到 ``settings`` 时返回 ``0`` ⇒ 服务层**不传**这个参数，由存储层用
         自己的默认值。**刻意不在这里回落到一个数字**：传 ``0`` 过去会被存储层

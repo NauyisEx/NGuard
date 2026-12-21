@@ -160,8 +160,7 @@
       .subtab[aria-selected="true"] { background: var(--accent);
         border-color: var(--accent); color: #fff; }
       .subview[hidden] { display: none; }
-      /* 「强制执行」下面的动作勾选：缩进成小点，体现层级 ——
-         用户 2026-10-22：「强制执行后面的动作分小点打勾」。 */
+      /* 文字和图片黑名单的命中动作使用同一套样式。 */
       .configform .subeffects { margin-left: 18px; }
       .configform .subeffects label { font-size: 12px; }
       .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
@@ -173,7 +172,7 @@
         background: color-mix(in srgb, var(--accent) 5%, transparent); border-radius: 0 8px 8px 0; }
       .configform .fieldline { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 8px; }
       .configform .fieldlabel { flex: 0 0 220px; font-size: 13px; color: var(--muted); padding-top: 6px; }
-      .configform input[type="text"], .configform input[type="number"], .configform select,
+      .configform input[type="text"], .configform input[type="number"], .configform input[type="time"], .configform select,
       .configform textarea { flex: 1 1 auto; min-width: 0; font-family: inherit; }
       .configform textarea { background: var(--panel); color: var(--fg); border: 1px solid var(--border);
         border-radius: 8px; padding: 6px 10px; font-size: 13px; resize: vertical; }
@@ -588,8 +587,13 @@
       .member-directory td:nth-child(5),.member-directory td:nth-child(6),
       .member-directory td:nth-child(7) { white-space:nowrap; }
       .command-filters { grid-template-columns:minmax(0,1fr) minmax(160px,.35fr); }
+      .command-groups { display:grid; gap:16px; }
+      .command-group { min-width:0; padding:16px; border:1px solid var(--border);
+        border-radius:12px; background:var(--panel); }
+      .command-group-title { margin:0 0 14px; font-size:15px; }
       .command-list { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
-      .command-item { min-width:0; align-self:start; padding:18px; border:1px solid var(--border); border-radius:10px; }
+      .command-item { min-width:0; align-self:start; padding:18px; border:1px solid var(--border);
+        border-radius:10px; background:var(--panel); }
       .command-heading { align-items:flex-start; gap:10px; }
       .command-heading h4 { margin:0; min-width:0; font-size:14px; }
       .command-heading h4 code { padding:0; border:0; background:transparent; color:var(--fg);
@@ -749,6 +753,6 @@
     </div>
     <!-- Keep this asset cache key synchronized with metadata.yaml by running
          `py -3 tools/sync_version.py` after adding the release entry to CHANGELOG.md. -->
-    <script src="./app.js?v=0.79.3"></script>
+    <script src="./app.js?v=0.80.0"></script>
   </body>
 </html>

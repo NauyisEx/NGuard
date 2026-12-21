@@ -187,13 +187,11 @@ class ImageBlacklist:
                 "id": 0,
                 "list_id": 0,
                 "name": "图片黑名单（旧表）",
-                "force": False,
                 "recall": True,
                 "warn": False,
                 "notify": False,
                 "mute": False,
                 "mute_seconds": 0,
-                "escalate_llm": False,
                 #: 旧条目没有"表 severity"，用调用方给的默认
                 #: （规则里就是 `advanced.severity_image_black`）。
                 "severity": int(default_severity or 0),

@@ -33,7 +33,6 @@ from typing import Any, Callable, Mapping
 
 from .context import ReviewContext
 from . import keys
-from . import keys
 from .models import RecallTarget, RuleContext, Verdict
 from .policy import RECALL_SCOPE_WINDOW
 #: ★ v0.64.0：词表规则名从 `"wordlist_blacklist"` 变成 `"wordlist"`（词表是实体、不再按 kind 分规则）。
@@ -119,18 +118,26 @@ class ContextCollectStage:
         # 一旦两者错位，撤掉的就会是另一条历史。
         texts: list[str] = []
         kept: list[Any] = []
-        for entry in entries:
+        # 历史单独使用一份合成文本预算，不挤占当前消息。只保留连续的最近发言，
+        # 并让送审编号、连带撤回目标始终指向同一条消息。
+        budget = policy.collect_max_audit_chars
+        remaining = budget
+        for entry in reversed(entries):
             text = str(getattr(entry, "text", ""))
             if not text.strip():
                 continue
+            if budget > 0 and len(text) > remaining:
+                context = context.note(f"context:over_limit:{len(entries) - len(kept)}")
+                break
             texts.append(text)
             kept.append(entry)
+            remaining -= len(text)
         if not kept:
             return StageResult.cont(context)
 
         materials = dict(context.materials)
-        materials[CONTEXT_TEXTS_KEY] = tuple(texts)
-        materials[CONTEXT_ENTRIES_KEY] = tuple(kept)
+        materials[CONTEXT_TEXTS_KEY] = tuple(reversed(texts))
+        materials[CONTEXT_ENTRIES_KEY] = tuple(reversed(kept))
         return StageResult.cont(
             context.evolve(materials=materials).note(f"context:collected:{len(kept)}")
         )

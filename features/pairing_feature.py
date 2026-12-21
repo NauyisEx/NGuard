@@ -7,16 +7,14 @@ QQ 开放平台只给不透明的 ``group_openid``，而且**机器人没收到�
 
 流程（四步）
 ------------
-1. **私聊**机器人：`群守卫新建绑定 技术交流群 123456789`
-   → 机器人回一个绑定码，形如 `NG-7K2M-9X4P-Q3RW`；
+1. 在 N-Guard 控制台「群与绑定」页创建绑定码；
 2. 把码复制到**目标群**里发出去（用哪个账号都行）；
 3. 机器人认出码 → 记录该群的 `group_ref` → 绑定成功；
 4. 之后通知里就能显示「技术交流群」而不是一串 openid。
 
 三条安全设计（为什么这么做）
 ----------------------------
-1. **建绑定只在私聊允许**。群里返回码会把凭据暴露给所有群成员 ——
-   在群里发这个命令会被直接拒绝，并提示改用私聊。
+1. 绑定码在控制台生成，避免在群内创建时把凭据意外发给所有成员。
 2. **码只存哈希**（``sha256``），明文仅在创建时返回一次。库泄露也无法复用。
 3. **裸码不带命令前缀**，所以用**模式匹配**识别，且要求整条消息匹配 ——
    正常聊天不会被误伤。
@@ -36,7 +34,6 @@ from core import keys
 from core.commands import CommandContext, is_admin
 from core.features import FeatureContext, FeatureSpec
 from core.log import get_logger
-from features.pairing_list import ListBindingsCommand
 from infra.pairing import (
     CODE_ALPHABET,
     CODE_PREFIX,
@@ -90,16 +87,6 @@ CODE_PATTERN = (
 )
 
 
-def _args(ctx: CommandContext, *, drop: int = 1) -> list[str]:
-    text = str(getattr(ctx.envelope, "text", "") or "").strip()
-    return text.split()[drop:]
-
-
-def _is_private(ctx: CommandContext) -> bool:
-    """是否私聊。群聊的 ``group_ref`` 非空。"""
-    return not str(getattr(ctx.envelope, "group_ref", "") or "").strip()
-
-
 def _format_bound_at(value: Any) -> str:
     """把 ``bound_at`` 时间戳格式化成人类可读的本地时间。
 
@@ -119,73 +106,6 @@ def _format_bound_at(value: Any) -> str:
 # ---------------------------------------------------------------------------
 
 
-class CreateBindingCommand:
-    """`群守卫新建绑定 <备注> [自填群号]` —— 生成绑定码（**仅私聊**）。"""
-
-    name = "群守卫新建绑定"
-    #: 参数语法：参数是**群名**（自由文本）。
-    #: ⚠️ 自由文本必然能被夹带内容 —— 这两条命令是 admin_only，
-    #: 且 CommandGate 会**把非管理员发来的仅管理员命令交回审查**，
-    #: 所以对普通成员不构成绕过通道。
-    arg_free_text = True
-    aliases = ("群守卫绑定",)
-    pattern = None
-    admin_only = True
-    help = "用法（请在**私聊**里发）：群守卫新建绑定 <备注> [自填群号]"
-    #: 详细说明（面板「群内命令」页与群守卫帮助都会显示）。
-    detail = (
-        "在**私聊**里生成一个绑定码；再把码发到目标群，即可把该群接进来。\n"
-        "备注是给你自己看的名字（面板上就显示它）；自填群号只是备忘，不作身份依据。\n"
-    )
-    #: 可直接照抄的群内消息（面板会逐条列出）。
-    examples = (
-        "群守卫新建绑定 测试群",
-        "群守卫新建绑定 测试群 123456789",
-    )
-
-    async def run(self, ctx: CommandContext) -> str:
-        if not _is_private(ctx):
-            # 群里返回码 = 把凭据广播给所有群成员
-            return (
-                "⚠️ 为避免绑定码泄露给群成员，请在**私聊**里发这条命令。\n"
-                f"{self.help}"
-            )
-
-        args = _args(ctx)
-        if not args:
-            return self.help
-
-        service = ctx.services.get("bindings")
-        if service is None:
-            return "群绑定服务不可用，请检查插件日志。"
-
-        label = args[0]
-        declared_no = args[1] if len(args) > 1 else ""
-        code = await service.create(
-            label=label,
-            declared_no=declared_no,
-            created_by=str(getattr(ctx.envelope, "sender_ref", "") or ""),
-        )
-        if not code:
-            return "创建失败（备注不能为空，或存储不可用）。"
-
-        lines = [
-            "✅ 绑定码已生成：",
-            "",
-            f"    {code}",
-            "",
-            f"备注：{label}",
-        ]
-        if declared_no:
-            lines.append(f"自填群号：{declared_no}（**仅作标识，未经验证**）")
-        lines += [
-            "",
-            "接下来：把上面这串码复制到**目标群**里发出去（用哪个账号都行）。",
-            "机器人认出后会自动绑定该群。",
-        ]
-        return "\n".join(lines)
-
-
 class BindByCodeCommand:
     """裸绑定码 —— 在目标群里直接发码即可绑定。
 
@@ -197,11 +117,12 @@ class BindByCodeCommand:
     aliases = ()
     pattern = CODE_PATTERN
     admin_only = False
-    help = "把绑定码直接发到目标群里即可。"
-    #: 详细说明（面板「群内命令」页与群守卫帮助都会显示）。
+    catalog_visible = False
+    help = "在目标群发送控制台生成的绑定码即可完成绑定。"
+    #: 绑定流程说明。这个识别器不属于普通群命令目录。
     detail = (
         "把绑定码**直接发到目标群**就完成绑定 —— 不用加命令名。\n"
-        "码由「群守卫新建绑定」在私聊里生成，限时且只能用一次。\n"
+        "码由控制台「群与绑定」页生成，限时且只能用一次。\n"
     )
     #: 可直接照抄的群内消息（面板会逐条列出）。
     #: ⚠️ 这里**必须放一条能真的照抄的消息**（裸码本身），不要放"（先做 A 再做 B）"这种说明 ——
@@ -287,53 +208,6 @@ class BindByCodeCommand:
         return reply
 
 
-class RevokeBindingCommand:
-    """`群守卫撤销绑定 <备注>` —— 撤销某条绑定。"""
-
-    name = "群守卫撤销绑定"
-    #: 参数语法：参数是**群名**（自由文本）。
-    #: ⚠️ 自由文本必然能被夹带内容 —— 这两条命令是 admin_only，
-    #: 且 CommandGate 会**把非管理员发来的仅管理员命令交回审查**，
-    #: 所以对普通成员不构成绕过通道。
-    arg_free_text = True
-    aliases = ()
-    pattern = None
-    admin_only = True
-    help = "用法：群守卫撤销绑定 <备注>"
-    #: 详细说明（面板「群内命令」页与群守卫帮助都会显示）。
-    detail = (
-        "解除某个群的绑定（按备注）。\n"
-        "⚠️ 撤销后该群会变回「未配置」—— 就不再审核它了，但历史记录不会删。\n"
-    )
-    #: 可直接照抄的群内消息（面板会逐条列出）。
-    examples = (
-        "群守卫撤销绑定 测试群",
-    )
-
-    async def run(self, ctx: CommandContext) -> str:
-        args = _args(ctx)
-        if not args:
-            return self.help
-        service = ctx.services.get("bindings")
-        if service is None:
-            return "群绑定服务不可用，请检查插件日志。"
-
-        target = args[0]
-        records = await service.list_records()
-        hit = [r for r in records if str(r.get("label") or "") == target]
-        if not hit:
-            return f"没有找到备注为「{target}」的绑定。"
-
-        removed = 0
-        for row in hit:
-            ref = str(row.get("group_ref") or "")
-            if ref:
-                removed += await service.revoke(group_ref=ref)
-        if removed:
-            return f"已撤销 {removed} 条绑定（备注「{target}」）。"
-        return "撤销失败。"
-
-
 # ---------------------------------------------------------------------------
 # 装配
 # ---------------------------------------------------------------------------
@@ -382,10 +256,7 @@ def install(ctx: FeatureContext) -> None:
         return
 
     ctx.on_startup("bindings", _load_on_startup)
-    #: ★ 只注册**发码**这一条（`BindByCodeCommand`，裸码形态，普通成员在**未绑定群**里可用）。
-    #: ⚠️ 2026-10-11 起**不再注册「群守卫新建绑定 / 绑定列表 / 撤销绑定」**（用户要求精简）：
-    #: 生成绑定码与撤销绑定都在**面板「群与绑定」页**（那里有「生成绑定码」按钮），
-    #: 群内不再提这三条 —— 用户确认过面板入口存在。
+    #: 群内只接收控制台生成的绑定码；它作为绑定流程凭据保留运行，但不展示为普通命令。
     ctx.add_command(BindByCodeCommand())
 
 
@@ -393,18 +264,15 @@ PAIRING_FEATURE = FeatureSpec(
     name="pairing",
     provide=provide,
     install=install,
-    description="群绑定：私聊生成授权码 → 群内发码 → 自动识别并绑定群身份",
+    description="群绑定：控制台生成绑定码 → 群内发送 → 自动识别并绑定群身份",
 )
 
 
 __all__ = [
     "BindByCodeCommand",
     "CODE_PATTERN",
-    "CreateBindingCommand",
-    "ListBindingsCommand",
     "PAIRING_CONFIG_KEYS",
     "PAIRING_FEATURE",
-    "RevokeBindingCommand",
     "install",
     "provide",
 ]

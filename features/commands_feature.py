@@ -6,7 +6,7 @@
 
 命令设计约定：
 
-* **私聊一律不响应**（旧项目的既定行为，这里延续）；
+* 群内命令只在群聊中使用；群绑定由控制台管理；
 * 命令处理**永不抛异常**，参数非法时给用法提示；
 * 不在群内泄漏敏感配置（收件人邮箱、SMTP 密钥、授权码一律不展示）。
 """
@@ -32,7 +32,7 @@ class StatusCommand:
     aliases = ("群守卫",)
     admin_only = False
     help = "用法：群守卫状态 —— 查看本群审核状态与处置档位"
-    #: 详细说明（面板「群内命令」页与群守卫帮助都会显示）。
+    #: 详细说明（面板「群内命令」页显示）。
     detail = (
         "一眼看清本群现在「会不会管、按什么标准管、要不要处置」。\n"
         "没配置的群也会如实显示「尚未配置」—— 所以新建的群第一件事就该发它。\n"
@@ -110,11 +110,14 @@ class WhoAmICommand:
     """
 
     name = "群守卫我是谁"
+    command_group = "身份查询"
+    command_group_order = 60
+    command_order = 10
     aliases = ("群守卫我的ID", "群守卫我的id")
     admin_only = False
     pattern = None
     help = "用法：群守卫我是谁 —— 查看你自己的成员标识与管理员状态（人人可用）"
-    #: 详细说明（面板「群内命令」页与群守卫帮助都会显示）。
+    #: 详细说明（面板「群内命令」页显示）。
     detail = (
         "拿到你自己的**成员标识**（openid）。\n"
         "遇到「我是群主/管理员，命令却说权限不够」时就用它 ——\n"
@@ -131,28 +134,18 @@ class WhoAmICommand:
         sender_ref = str(getattr(envelope, "sender_ref", "") or "")
         role = getattr(envelope, "role", None)
 
-        lines = ["【你是谁 · 成员标识】", f"你的成员标识：`{sender_ref}`"]
+        lines = [f"成员标识：`{sender_ref}`"]
 
         if is_admin(envelope, ctx.settings, getattr(ctx, "policy", None)):
             if role in (Role.OWNER, Role.ADMIN):
                 kind = "群主" if role == Role.OWNER else "群管理员"
-                lines.append(f"当前权限：**已是管理员**（平台识别你为{kind}）。")
+                lines.append(f"当前权限：管理员（{kind}）。")
             else:
-                lines.append("当前权限：**已是管理员**（你已在控制台的管理员名单里）。")
+                lines.append("当前权限：管理员。")
         else:
             lines.append(
-                "当前权限：**还不是管理员**。本条消息没带上你的群内角色"
-                "（平台把角色放在事件体里，可能未下发或机器人没收到带角色的群消息）——"
-                "**群主也需手工授权一次**。"
+                "当前权限：普通成员。若你应有管理权限，请把此标识加入 N-Guard 管理员名单。"
             )
-
-        lines.append("")
-        lines.append("怎么用它：")
-        lines.append(
-            "· 把上面的成员标识填到控制台「设置 → 生效范围与豁免 → 管理员名单」"
-            "（一行一个），保存后你就能用全部管理员命令；"
-        )
-        lines.append("· 也可以把它填到 AstrBot 的 admins_id 里，效果一样。")
         return "\n".join(lines)
 
 

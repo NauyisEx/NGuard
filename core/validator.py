@@ -24,6 +24,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
+from . import review_defaults as defaults
 from .errors import ValidationFailed
 from .log import get_logger
 from .models import (
@@ -95,7 +96,7 @@ def _warn_id_clipped(limit: int, original: Any, cleaned: str) -> None:
 class Limits:
     """入站字段的长度上限。全部来自配置，代码里只有兜底默认值。"""
 
-    max_text_chars: int = 4000
+    max_text_chars: int = defaults.TEXT_CHARS
     max_ref_chars: int = 128
     max_name_chars: int = 64
     #: ⚠️ 不透明令牌（见 :data:`_ID_MAX_DEFAULT`）。**不是文本**。
@@ -104,9 +105,9 @@ class Limits:
     #: 采集侧上限：附件条数 / 卡片字段数 / 引用片段数 / 嵌套深度。
     #: 这四项是**拒绝服务防线**：``msg_elements`` 是递归结构，
     #: 不限深不限条数的话，一条恶意构造的消息就能把处理耗时拉爆。
-    max_attachments: int = 8
-    max_card_fields: int = 12
-    max_quoted: int = 20
+    max_attachments: int = defaults.ATTACHMENTS
+    max_card_fields: int = defaults.CARD_FIELDS
+    max_quoted: int = defaults.QUOTED_ITEMS
     max_nest_depth: int = 5
 
     #: 单条消息最多采纳多少个「被 @ 成员」。
@@ -123,7 +124,7 @@ class Limits:
 
         return cls(
             max_text_chars=settings.get_int(
-                keys.ADV_LIMITS_MAX_TEXT_CHARS, 4000, minimum=64),
+                keys.ADV_LIMITS_MAX_TEXT_CHARS, defaults.TEXT_CHARS, minimum=64),
             max_ref_chars=settings.get_int(
                 keys.ADV_LIMITS_MAX_REF_CHARS, 128, minimum=8),
             max_name_chars=settings.get_int(
@@ -132,11 +133,11 @@ class Limits:
                 keys.ADV_LIMITS_MAX_MESSAGE_ID_CHARS, _ID_MAX_DEFAULT,
                 minimum=8),
             max_attachments=settings.get_int(
-                keys.ADV_LIMITS_MAX_ATTACHMENTS, 8, minimum=1),
+                keys.ADV_LIMITS_MAX_ATTACHMENTS, defaults.ATTACHMENTS, minimum=1),
             max_card_fields=settings.get_int(
-                keys.ADV_LIMITS_MAX_CARD_FIELDS, 12, minimum=1),
+                keys.ADV_LIMITS_MAX_CARD_FIELDS, defaults.CARD_FIELDS, minimum=1),
             max_quoted=settings.get_int(
-                keys.ADV_LIMITS_MAX_QUOTED, 20, minimum=0),
+                keys.ADV_LIMITS_MAX_QUOTED, defaults.QUOTED_ITEMS, minimum=0),
             max_nest_depth=settings.get_int(
                 keys.ADV_LIMITS_MAX_NEST_DEPTH, 5, minimum=0),
             # v0.67.3：不再有第二处硬顶 —— 原先 core/collect_mention 里另有一个
@@ -423,6 +424,8 @@ def validate_inbound(
         role_source=role_source,
         message_type=parse_message_type(raw.message_type),
         attachments=parse_attachments(raw.attachments, max_items=limits.max_attachments),
+        omitted_attachments=(max(0, len(raw.attachments) - limits.max_attachments)
+                             if isinstance(raw.attachments, (list, tuple)) else 0),
         card=parse_card(raw.ark_data, max_fields=limits.max_card_fields),
         quoted=quoted_texts,
         quoted_truncated=bool(quoted_reasons),

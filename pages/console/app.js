@@ -664,7 +664,7 @@
    *
    * 三条硬约束（契约 v0.68.4 §3）：
    *   1) 新字段缺失时**整块不显示**或显示「—」，绝不出现 undefined / NaN / Invalid Date；
-   *   2) 口径文案固定：判为违规含演练/只上报；处置成功/失败分开；入站条数依赖
+   *   2) 违规数包括演练和仅记录，处置成功与失败分别统计。
    *      原始留痕，关闭时显示 —（留痕关闭，未统计）；大模型判定 = 成功 + 失败；
    *   3) 版本/重启说明移入底部折叠；前后端版本不一致的红色报警**仍然可见**。
    */
@@ -719,7 +719,8 @@
     var llmEnabled = numberOf(groups.llm_enabled);
     var reviewDisabled = numberOf(groups.review_disabled);
     var coverageKnown = bound !== null && reviewEnabled !== null;
-    var uncovered = coverageKnown ? Math.max(0, bound - reviewEnabled) : null;
+    var scheduledPaused = numberOf(groups.review_scheduled_pause) || 0;
+    var uncovered = coverageKnown ? Math.max(0, bound - reviewEnabled - scheduledPaused) : null;
     var storeReady = data.store_ready === true;
     var archiveEnabled = data.raw_archive_enabled;
     var frontVersion = String(APP_VERSION || "");
@@ -778,6 +779,10 @@
       stateKind = "attention";
       stateTitle = uncovered + " 个已绑定群当前未进入审核";
       stateDetail = "未配置策略、群审核开关关闭或全局审核开关关闭，都会使群不进入审核。";
+    } else if (coverageKnown && scheduledPaused > 0) {
+      stateKind = "ok";
+      stateTitle = scheduledPaused + " 个群按计划暂停审核";
+      stateDetail = "到达各群的开始时间后，自动恢复审核。";
     } else if (coverageKnown && bound > 0 && reviewEnabled === bound) {
       stateKind = "ok";
       stateTitle = "所有已绑定群均已启用审核";
@@ -796,7 +801,7 @@
     var cover = el("div", { class: "overview-coverage" });
     var coverageValue = coverageKnown ? reviewEnabled + " / " + bound : "—";
     cover.appendChild(el("strong", null, esc(coverageValue)));
-    cover.appendChild(el("span", { class: "muted" }, "已启用审核的绑定群"));
+    cover.appendChild(el("span", { class: "muted" }, "当前审核中 / 已绑定群"));
     statusPanel.appendChild(cover);
     content.push(statusPanel);
 
@@ -804,10 +809,11 @@
     if (localOnly !== null && localOnly > 0) modeNotes.push("仅本地规则 " + localOnly + " 群");
     if (llmEnabled !== null && llmEnabled > 0) modeNotes.push("启用大模型审核 " + llmEnabled + " 群");
     var dryGroups = numberOf(groups.dry_run_groups);
-    var observeGroups = numberOf(groups.observe_only_groups);
+    var recordOnlyGroups = numberOf(groups.record_only_groups);
     if (status.dry_run === true) modeNotes.push("全局演练中");
     else if (dryGroups !== null && dryGroups > 0) modeNotes.push("分群演练 " + dryGroups + " 群");
-    if (observeGroups !== null && observeGroups > 0) modeNotes.push("只上报 " + observeGroups + " 群");
+    if (recordOnlyGroups > 0) modeNotes.push("普通违规仅记录 " + recordOnlyGroups + " 群");
+    if (scheduledPaused > 0) modeNotes.push("按计划暂停 " + scheduledPaused + " 群");
     if (archiveEnabled === false) modeNotes.push("原始消息留痕未开启");
     if (modeNotes.length) {
       var modeBar = el("div", { class: "overview-mode-note" });
@@ -943,7 +949,7 @@
       },
       {
         label: "违规记录", value: displayNumber(todayFailed ? null : today.blocked), unit: "条",
-        note: "包含演练与只上报记录"
+        note: "包含演练和仅记录的违规"
       },
       {
         label: "处置成功", value: displayNumber(todayFailed ? null : today.disposed_ok_messages), unit: "条消息",
@@ -1887,6 +1893,11 @@
         syncOverLater = syncOver;
       }
 
+    } else if (kind === "time") {
+      node = el("input", { type: "time", step: "60" });
+      node.value = textOf(f.value).slice(0, 5);
+      read = function () { return node.value; };
+
     } else if (kind === "list" || kind === "multiline") {
       node = el("textarea", { rows: kind === "list" ? "5" : "4" });
       node.value = textOf(f.value);
@@ -2051,6 +2062,54 @@
     return token === "1" || token === "true" || token === "on" || token === "开启";
   }
 
+  function dailyRange(start, end) {
+    if (!start || !end) return "请选择开始和结束时间";
+    if (start === end) return "全天（起止时间相同）";
+    return "每日 " + start + " 至" + (start > end ? "次日 " : " ") + end;
+  }
+
+  // 群策略和默认模板共用时段提示。暂停只影响实际审核，不改写手动开关。
+  function setupReviewFields(controls) {
+    var byName = Object.create(null);
+    controls.forEach(function (c) { byName[c.name] = c; });
+    var actions = byName.actions;
+    if (actions) {
+      actions.line.classList.add("ui-field-wide");
+      actions.line.appendChild(el("div", { class: "hint" },
+        "全部留空时，普通违规只入库。勾选禁言后才会使用递增禁言。在审核时段内，文字和图片黑名单按各表的动作执行。"));
+    }
+    var master = byName.review_enabled;
+    var schedule = byName.review_schedule_enabled;
+    var start = byName.review_schedule_start;
+    var end = byName.review_schedule_end;
+    if (!master || !schedule || !start || !end) return function () { return true; };
+    var hint = el("div", { class: "hint ui-field-wide", "aria-live": "polite" });
+    end.line.parentNode.insertBefore(hint, end.line.nextSibling);
+    function sync() {
+      var active = isOn(schedule.read());
+      start.line.hidden = end.line.hidden = !active;
+      hint.hidden = !active && isOn(master.read());
+      var paused = isOn(master.read()) ? "" : "本群审核已关闭，黑名单和大模型均暂停。";
+      hint.textContent = paused + (active ? dailyRange(start.read(), end.read()) +
+        "，按服务器本地时间，开始时生效，结束时停止。" : "");
+    }
+    [master, schedule, start, end].forEach(function (c) {
+      c.node.addEventListener("input", sync);
+    });
+    sync();
+    return function (values, status) {
+      if (!isOn(schedule.read())) {
+        if (!start.read()) delete values[start.name];
+        if (!end.read()) delete values[end.name];
+        return true;
+      }
+      if (start.read() && end.read()) return true;
+      status.textContent = "请填写每日审核的开始和结束时间。";
+      (start.read() ? end : start).node.focus();
+      return false;
+    };
+  }
+
   function configSummary(g) {
     if (!g.can_configure) return '<span class="muted">绑定后配置</span>';
     if (!g.configured) {
@@ -2059,15 +2118,19 @@
         + ' <span class="muted" style="font-size:11px">本群不审核</span>';
     }
     var off = !isOn(pickField(g, "review_enabled"));
-    var fields = validRows(g.config_fields);
-    var modeField = null;
-    for (var i = 0; i < fields.length; i += 1) {
-      if (fields[i].name === "enforcement_mode") modeField = fields[i];
-    }
-    var how = labelFor(modeField, pickField(g, "enforcement_mode"));
+    var scheduleEnabled = isOn(pickField(g, "review_schedule_enabled"));
+    var scheduleStart = pickField(g, "review_schedule_start");
+    var scheduleEnd = pickField(g, "review_schedule_end");
+    var actionField = validRows(g.config_fields).find(function (f) { return f.name === "actions"; });
+    var how = splitMulti(pickField(g, "actions")).map(function (value) {
+      return labelFor(actionField, value);
+    }).join("、") || "普通违规仅记录";
+    var state = off ? "已配置·审核关闭" : (scheduleEnabled ? "已配置·定时审核" : "已配置");
+    var scheduleText = scheduleEnabled && scheduleStart && scheduleEnd
+      ? " · " + dailyRange(scheduleStart, scheduleEnd) : "";
     return '<span class="tag ' + (off ? "tag-warn" : "tag-ok") + '">'
-      + (off ? "已配置·审核关闭" : "已配置") + "</span>"
-      + ' <span class="muted" style="font-size:11px">' + esc(how) + "</span>";
+      + state + "</span>"
+      + ' <span class="muted" style="font-size:11px">' + esc(how + scheduleText) + "</span>";
   }
 
   /* 中文标签一律来自后端的 options —— 前端不再维护映射表。
@@ -2131,6 +2194,7 @@
       }
     });
     var advCount = controls.length - basic.children.length;
+    var validateReview = setupReviewFields(controls);
 
     var status = el("div", { class: "hint", role: "status", "aria-live": "polite" });
     var saveBtn = el("button", { class: "btn btn-primary btn-sm", type: "button" }, "保存策略");
@@ -2152,6 +2216,7 @@
     saveBtn.addEventListener("click", async function () {
       var fields = {};
       controls.forEach(function (c) { fields[c.name] = c.read(); });
+      if (!validateReview(fields, status)) return;
       saveBtn.disabled = true;
       status.textContent = "保存中…";
       var res = await call("apiPost", "groups/config", {
@@ -2348,6 +2413,7 @@
       }
     });
     var advCount = controls.length - basic.children.length;
+    var validateReview = setupReviewFields(controls);
 
     var status = el("div", { class: "hint", role: "status", "aria-live": "polite" });
     var saveBtn = el("button", { class: "btn btn-primary btn-sm", type: "button" }, "保存模板");
@@ -2362,6 +2428,7 @@
     saveBtn.addEventListener("click", async function () {
       var values = {};
       controls.forEach(function (c) { values[c.name] = c.read(); });
+      if (!validateReview(values, status)) return;
       saveBtn.disabled = true;
       status.textContent = "保存中…";
       var res = await call("apiPost", "groups/template/save", { fields: values });
@@ -2878,7 +2945,6 @@
     if (item.warn) parts.push("群内警告");
     if (item.notify) parts.push("邮件通知管理员");
     if (item.mute) parts.push("禁言 " + Number(item.mute_seconds || 0) + " 秒");
-    if (item.escalate_llm) parts.push("告知大模型");
     return parts.length ? parts.join(" · ") : "无处置（仅记录）";
   }
 
@@ -2888,8 +2954,7 @@
    * 统一叫内容黑名单。然后在内容黑名单下面再分大类，图片还是文字。」
    *
    * 为什么它们确实是同一类：两张表都是"**命中什么 → 怎么处置**" ——
-   *   表 = 生效范围 + 后果 + 是否强制；条目 = 被命中的东西（词 / 图片指纹）；
-   *   都有导入导出、都能一表多群、都有"强制"与"告知大模型"。
+   *   两种表都按生效范围独立配置命中动作，并支持导入导出。
    * 差别只在**条目长什么样**（文字 vs 图片指纹）与**怎么录**（粘贴 vs 传图）。
    *
    * 实现上**不合并两套渲染器**：只在外面套一层分段切换。两页各自的
@@ -2931,7 +2996,7 @@
   /* ── 词表（新系统：可以自己建的词表实体）─────────────────────────
    *
    * 用户 2026-10-13：把"词表"从「三种固定种类 + 一堆分群开关」变成**可以自己建的实体**
-   * —— 每份表自带 生效群 / 后果 / 是否强制 / 词条，并支持导入导出。
+   * 每份表独立保存生效群、动作和词条。
    *
    * ★ 前端**不写死**任何种类/字段：列表、群清单、后果全部来自后端。
    * ★ 「不生效」必须显式标出来（见 scopeInfoOf）。
@@ -2952,7 +3017,7 @@
     wordsState.defaultLevel = Number(d.default_level != null ? d.default_level : 0);
 
     var catalog = uiPanel("文字词表", helpTip(
-      "每份词表分别保存生效范围、匹配档位、命中动作与词条。启用强制执行时按本表动作处置，其余情况按群策略处置。",
+      "每份词表分别保存生效范围、匹配档位、命中动作与词条。审核时段内命中后直接按表处理，跳过模型。",
       "查看文字词表说明"));
     catalog.body.classList.add("ui-stack");
     var taskOpen = wordsState.editing !== 0 || wordsState.entriesFor > 0;
@@ -2996,11 +3061,11 @@
     var table = el("table");
     table.appendChild(el("thead", null,
       "<tr><th>名字</th><th>词条数（含停用）</th><th>生效范围</th><th>后果</th>" +
-      "<th>强制</th><th>开关</th><th></th></tr>"));
+      "<th>开关</th><th></th></tr>"));
     var tb = el("tbody");
     if (!lists.length) {
       tb.appendChild(el("tr", null,
-        '<td colspan="7" class="muted">还没有词表。点「新建词表」建一份。</td>'));
+        '<td colspan="6" class="muted">还没有词表。点「新建词表」建一份。</td>'));
     }
     lists.forEach(function (list) {
       var scope = scopeInfoOf(list);
@@ -3015,14 +3080,11 @@
         "<td>" + esc(list.entry_count || 0) + "</td>" +
         '<td><span class="tag ' + scope.cls + '">' + esc(scope.text) + "</span>" + targetLine + "</td>" +
         "<td>" + esc(effectSummaryOf(list)) + "</td>" +
-        "<td>" + (list.force
-          ? '<span class="tag tag-warn">强制</span>'
-          : '<span class="muted">—</span>') + "</td>" +
         "<td>" + (list.enabled
           ? '<span class="tag tag-ok">开</span>'
           : '<span class="tag">关</span>') + "</td>" +
         "<td></td>");
-      var cell = tr.children[6];
+      var cell = tr.children[5];
       var actions = el("div", { class: "ui-actions" });
       cell.appendChild(actions);
       var rowBtn = function (text, onClick, cls) {
@@ -3392,24 +3454,18 @@
     var warnCb = effectCb("群内警告", "warn", list.warn);
     var notifyCb = effectCb("邮件通知管理员", "notify", list.notify);
     var muteCb = effectCb("禁言", "mute", list.mute);
-    var escalateCb = effectCb("告知大模型（从严判定）", "escalate_llm", list.escalate_llm);
     var effectLine = el("div", { class: "ui-field" });
     var effectHeading = el("div", { class: "ui-field-label" }, "命中动作");
-    effectHeading.appendChild(helpTip("群内警告文案在设置页统一配置。邮件通知使用群级收件人。告知大模型会提交命中信息，仍受分群大模型审核开关约束。", "查看命中动作说明"));
+    effectHeading.appendChild(helpTip("命中后跳过模型并按本表动作执行，不受普通违规的阈值和动作限制。仍遵循审核开关、时段、豁免和演练设置。", "查看命中动作说明"));
     effectLine.appendChild(effectHeading);
     effectLine.appendChild(effectBox);
+    effectLine.appendChild(el("div", { class: "hint" }, "命中后直接执行勾选的动作，全部留空时只记录。"));
     actions.appendChild(effectLine);
 
     var muteInput = el("input", { type: "number", class: "muteInput", min: "0", step: "1" });
-    muteInput.value = String(Number(list.mute_seconds || 600));
-    actions.appendChild(uiField("禁言时长（秒）", muteInput, "本表强制禁言使用固定时长。"));
+    muteInput.value = String(Number(list.mute_seconds == null ? 600 : list.mute_seconds));
+    actions.appendChild(uiField("禁言时长（秒）", muteInput, "勾选禁言后使用本表的固定时长，填 0 秒跳过禁言。"));
 
-    // 强制执行
-    var forceCb = el("input", { type: "checkbox" });
-    forceCb.classList.add("forceCb");
-    forceCb.checked = !!list.force;
-    actions.appendChild(uiField("强制执行本表动作", forceCb,
-      "开启后按本表动作执行，使用本表固定禁言时长。关闭后按群策略处置并保留严重度与违规记录。只上报、免审、管理员豁免、分群审核、演练模式及总开关继续约束处置。"));
 
     // v0.71.0：图片文字本地 OCR（仅文字词表；图片黑名单表没有这个开关）。
     var ocrCb = el("input", { type: "checkbox" });
@@ -3421,7 +3477,7 @@
     // 严重度
     var sevInput = el("input", { type: "number", class: "sevInput", min: "0", max: "10", step: "1" });
     sevInput.value = String(Number(list.severity != null ? list.severity : 10));
-    actions.appendChild(uiField("严重度（0–10）", sevInput, "按群策略处置时，用本表严重度参与判定。"));
+    actions.appendChild(uiField("严重度（0–10）", sevInput, "用于违规记录，不受群处置阈值限制。"));
 
     var st = el("div", { class: "hint" });
     var saveBtn = el("button", { class: "btn btn-primary btn-sm", type: "button" }, "保存词表");
@@ -3436,13 +3492,11 @@
         list_id: existing ? list.id : null,
         name: nameInput.value.trim(),
         enabled: !!enabledCb.checked,
-        force: !!forceCb.checked,
         recall: !!recallCb.checked,
         warn: !!warnCb.checked,
         notify: !!notifyCb.checked,
         mute: !!muteCb.checked,
-        mute_seconds: Number(muteInput.value || 600),
-        escalate_llm: !!escalateCb.checked,
+        mute_seconds: Number(muteInput.value || 0),
         severity: Number(sevInput.value || 10),
         global_scope: scopeSel.value === "global",
         ocr_image_text: !!ocrCb.checked,
@@ -4444,14 +4498,14 @@
   /* ── 图片 / 表情包黑名单（**分表**） ─────────────────────────
    *
    * 用户要求（原话）：
-   *   > 「图片黑名单也应该有文字黑名单类似的功能，分表、分群配置、强制执行、
+   *   图片与文字黑名单均支持分表和分群配置。
    *   >  分表动作、批量导入、导出等等。反正就是照着文字黑名单的功能，
    *   >  把图片黑名单重做一遍。」
    *   > 「你要改成和文字黑名单那套一样的 UI 逻辑。」
    *
    * ⇒ 这一页与 `renderWords` **同构**（2026-10-22 重写）：
    *   说明 → 工具栏（新建表 / 导入…）→ **一张总表**（名字/条目数/生效范围/后果/
-   *   强制/开关/操作）→ 就地展开的「编辑」「条目」「导入」三块。
+   *   开关/操作）→ 就地展开的「编辑」「条目」「导入」三块。
    *   不再是原来那种"先在下拉里选一张、再看一堆常驻卡片"的形态。
    *
    * 与词表**刻意不同的两处**（都是"图片本身决定的"，不是偷懒）：
@@ -4547,15 +4601,15 @@
     var importHost = el("div", { class: "ui-stack" });
     importHost.hidden = true;
 
-    // ---- 总表：与词表页同构（名字/条目数/生效范围/后果/强制/开关/操作）------
+    // ---- 总表：与词表页同构（名字/条目数/生效范围/后果/开关/操作）------
     var table = el("table");
     table.appendChild(el("thead", null,
       "<tr><th>名字</th><th>条目数</th><th>生效范围</th><th>后果</th>" +
-      "<th>强制</th><th>开关</th><th></th></tr>"));
+      "<th>开关</th><th></th></tr>"));
     var tb = el("tbody");
     if (!lists.length) {
       tb.appendChild(el("tr", null,
-        '<td colspan="7" class="muted">还没有图片黑名单表，请新建一张。</td>'));
+        '<td colspan="6" class="muted">还没有图片黑名单表，请新建一张。</td>'));
     }
     lists.forEach(function (list) {
       var scope = scopeInfoOf(list);
@@ -4576,14 +4630,11 @@
         "<td>" + esc(list.item_count || 0) + "</td>" +
         '<td><span class="tag ' + scope.cls + '">' + esc(scope.text) + "</span>" + targetLine + "</td>" +
         "<td>" + esc(effectSummaryOf(list)) + "</td>" +
-        "<td>" + (list.force
-          ? '<span class="tag tag-warn">强制</span>'
-          : '<span class="muted">—</span>') + "</td>" +
         "<td>" + (list.enabled
           ? '<span class="tag tag-ok">开</span>'
           : '<span class="tag">关</span>') + "</td>" +
         "<td></td>");
-      var cell = tr.children[6];
+      var cell = tr.children[5];
       var actions = el("div", { class: "ui-actions" });
       cell.appendChild(actions);
       var rowBtn = function (text, onClick, cls) {
@@ -4709,23 +4760,7 @@
       : "浏览器不允许下载 —— 导出内容已丢弃，请重试。";
   }
 
-  /* ── 编辑器（新建 / 改一张表）── 与词表页的 `paintEditor` 同一套表单语言 ──
-   *
-   * 用户 2026-10-22 的两条反馈（原话）：
-   *   ① 「生效范围那里为什么要让用户自己填群ID，而不是打勾勾选群聊呢？这个要改」
-   *   ② 「强制执行和强制执行动作没有体现出分级关系，它们混乱地堆在一起，
-   *       并且和启用这张表也在一起了，应该启用这张表占一行，强制执行占一行。
-   *       强制执行后面的动作分小点打勾」
-   *
-   * ⇒ 布局照文字词表页来（`.configform` + `.fieldline` + `.fieldlabel`）：
-   *   名字 / **启用（独占一行）** / 生效范围（全局·选定群·不生效 三选一）/
-   *   选定群（**勾选群名**，不再手填 ID）/ **强制执行（独占一行）** /
-   *   命中后的动作（**缩进成小点**）/ 禁言时长 / 严重度 / 感知阈值。
-   *
-   * ⚠️ 语义上要留意：动作**不是**强制的"子功能"—— 不勾强制时本表动作**不执行**，
-   * 只贡献严重度与违规记录，处置走群策略。所以「强制执行」下面那句说明
-   * **必须留着**，否则分级排版会让人误以为"不勾强制也照样处置"。
-   */
+  // 图片表的生效范围与动作编辑方式和文字词表一致。
   function paintImageEditor(host, list, status, rootHost) {
     var isNew = !list;
     var groups = imageListState.groups || [];
@@ -4801,11 +4836,6 @@
       targetLine.hidden = scopeSel.value !== "targets";
     });
 
-    // ---- 强制执行（独占一行）-------------------------------------------
-    var forceCb = el("input", { type: "checkbox" });
-    forceCb.checked = isNew ? false : !!list.force;
-    actions.appendChild(uiField("强制执行本表动作", forceCb,
-      "开启后按本表动作执行，使用固定禁言时长。关闭后按群策略处置并保留严重度与违规记录。只上报、免审、管理员豁免及审核开关继续约束处置。"));
 
     // ---- 命中后的动作（缩进成小点）-------------------------------------
     var effectBox = el("div", { class: "checks ui-choice-list" });
@@ -4814,8 +4844,7 @@
       ["recall", "撤回消息"],
       ["warn", "群内警告"],
       ["notify", "邮件通知管理员"],
-      ["mute", "禁言"],
-      ["escalate_llm", "告知大模型"]
+      ["mute", "禁言"]
     ].forEach(function (pair) {
       var cb = el("input", { type: "checkbox" });
       cb.checked = isNew ? (pair[0] === "recall") : !!list[pair[0]];
@@ -4827,15 +4856,16 @@
     });
     var effectLine = el("div", { class: "ui-field" });
     var effectHeading = el("div", { class: "ui-field-label" }, "命中动作");
-    effectHeading.appendChild(helpTip("群内警告文案在设置页统一配置。邮件通知使用群级收件人。告知大模型会提交命中信息，仍受分群大模型审核开关约束。", "查看命中动作说明"));
+    effectHeading.appendChild(helpTip("命中后跳过模型并按本表动作执行，不受普通违规的阈值和动作限制。仍遵循审核开关、时段、豁免和演练设置。", "查看命中动作说明"));
     effectLine.appendChild(effectHeading);
     effectLine.appendChild(effectBox);
+    effectLine.appendChild(el("div", { class: "hint" }, "命中后直接执行勾选的动作，全部留空时只记录。"));
     actions.appendChild(effectLine);
 
     // ---- 禁言时长 / 严重度 / 感知阈值 ----------------------------------
     var muteSecs = el("input", { type: "number", min: "0", step: "1" });
     muteSecs.value = String(isNew ? 600 : Number(list.mute_seconds || 0));
-    actions.appendChild(uiField("禁言时长（秒）", muteSecs, "本表强制禁言使用固定时长。"));
+    actions.appendChild(uiField("禁言时长（秒）", muteSecs, "勾选禁言后使用本表的固定时长，填 0 秒跳过禁言。"));
 
     var severity = el("input", { type: "number", min: "0", max: "10", step: "1" });
     severity.value = String(isNew ? 10 : Number(list.severity || 0));
@@ -4886,8 +4916,7 @@
         severity: Number(severity.value || 0),
         phash_enable: !!phashCb.checked,
         phash_max_distance: Math.max(0, Math.min(128, Math.round(phashRaw))),
-        enabled: !!enabledCb.checked,
-        force: !!forceCb.checked
+        enabled: !!enabledCb.checked
       };
       Object.keys(effectCbs).forEach(function (key) {
         payload[key] = !!effectCbs[key].checked;
@@ -5268,8 +5297,8 @@
    *      （`commands/list` 由命令注册表产出），前端不硬编码命令名、更不判断权限；
    *   ③ 怎么把表情包 / 图片拉进黑名单，以及两种姿势各自的限制。
    *
-   * 与群内发「群守卫帮助」看到的是**同一份数据源** —— 加一条命令，
-   * 这里与帮助命令会同时出现，不需要改前端。
+   * 管理员输入「群守卫帮助」时会收到短提示。完整用法、权限和示例
+   * 都在这里从同一份后端目录读取。
    */
   async function renderCommands(host) {
     if (activeView && activeView !== "commands") return;
@@ -5297,7 +5326,22 @@
     catalog.body.appendChild(filters);
     var count = el("p", { class: "ui-muted", role: "status", "aria-live": "polite" });
     catalog.body.appendChild(count);
-    var list = el("div", { class: "command-list" });
+    var list = el("div", { class: "command-groups" });
+    var groupMap = Object.create(null);
+    var groups = [];
+    function commandGroup(name) {
+      var label = typeof name === "string" && name.trim() ? name.trim().slice(0, 80) : "其他";
+      if (groupMap[label]) return groupMap[label];
+      var section = el("section", { class: "command-group" });
+      section.appendChild(el("h3", { class: "command-group-title" }, esc(label)));
+      var cards = el("div", { class: "command-list" });
+      section.appendChild(cards);
+      list.appendChild(section);
+      var result = { node: section, cards: cards, index: groups.length };
+      groupMap[label] = result;
+      groups.push(result);
+      return result;
+    }
     var items = rows.map(function (row) {
       var name = row.name.slice(0, 256);
       var help = typeof row.help === "string" ? row.help.slice(0, 4000) : "";
@@ -5312,6 +5356,7 @@
         return typeof ex === "string";
       }).map(function (ex) { return ex.slice(0, 4000); }) : [];
       var card = el("article", { class: "command-item" });
+      var group = commandGroup(row.group);
       var heading = el("div", { class: "ui-toolbar command-heading" });
       heading.appendChild(el("h4", null, "<code>" + esc(name) + "</code>"));
       heading.appendChild(el("span", { class: row.admin_only === true ? "tag tag-warn" : "tag" },
@@ -5337,8 +5382,9 @@
         usage.appendChild(content);
         card.appendChild(usage);
       }
-      list.appendChild(card);
+      group.cards.appendChild(card);
       return { node: card, admin: row.admin_only === true,
+        group: group,
         terms: [name, summary, detail].concat(aliases).join(" ").toLocaleLowerCase() };
     });
     catalog.body.appendChild(list);
@@ -5347,12 +5393,17 @@
     function filterCommands() {
       var query = search.value.trim().toLocaleLowerCase().slice(0, 256);
       var visible = 0;
+      var groupCounts = groups.map(function () { return 0; });
       items.forEach(function (item) {
         var matches = item.terms.indexOf(query) !== -1 &&
           (permission.value === "all" || (permission.value === "admin" ? item.admin : !item.admin));
         item.node.hidden = !matches;
-        if (matches) visible += 1;
+        if (matches) {
+          visible += 1;
+          groupCounts[item.group.index] += 1;
+        }
       });
+      groups.forEach(function (group, index) { group.node.hidden = groupCounts[index] === 0; });
       count.textContent = "共 " + rows.length + " 条命令 · 显示 " + visible + " 条";
       noResults.hidden = visible > 0;
     }
@@ -5462,6 +5513,9 @@
    * 实测恒为 ``simulate``；``selftest`` 是本轮同类产出点，一并列出）。
    * 未收录的值**原样回显**，不猜。 */
   var SKIP_REASON_LABELS = {
+    group_review_schedule_inactive: "当前不在本群审核时段内",
+    group_review_disabled: "本群审核已关闭",
+    group_not_configured: "本群尚未配置审核",
     simulate: "模拟",
     selftest: "自检"
   };
@@ -5574,7 +5628,7 @@
     var policyRadio = radios[SELFTEST_MODES[1].value];
 
     var inputPanel = uiPanel("消息内容", helpTip(
-      "支持文字、上传图片和图片地址。最多 4 张图片，单张不超过 8MB，总量不超过 20MB。纯图测试可留空正文。",
+      "支持文字、上传图片和图片地址。最多 12 张图片，单张不超过 10MB，总量不超过 20MB。纯图测试可留空正文。",
       "查看图片与输入限制"));
     var box = el("div", { class: "ui-form-grid" });
     var textArea = el("textarea", { rows: "6" });
@@ -5591,12 +5645,12 @@
     //: ★ 图片（2026-10-18）：**上传 + 粘贴地址**两条路都给。
     //: 上传走 base64（沿用 apiPost 的 JSON 通道），后端落 `data/temp` 后走**生产的真实链路**
     //: （取字节 → 哈希 → 归一化 → 视觉模型），不是绕过链路直接喂模型。
-    var IMG_MAX = 4;
+    var IMG_MAX = 12;
     var fileInput = el("input", { type: "file" });
     fileInput.setAttribute("accept", "image/png,image/jpeg,image/webp,image/gif");
     fileInput.setAttribute("multiple", "multiple");
     var fileField = uiField("上传图片", fileInput,
-      "最多 " + IMG_MAX + " 张，单张 ≤ 8MB、总量 ≤ 20MB。纯图测试可以不填正文。");
+      "最多 " + IMG_MAX + " 张，单张 ≤ 10MB、总量 ≤ 20MB。纯图测试可以不填正文。");
     var fileHint = el("div", { class: "hint fdesc" }, "未选择文件");
     fileField.appendChild(fileHint);
     box.appendChild(fileField);
@@ -5697,8 +5751,8 @@
           status.textContent = "第 " + (fileIndex + 1) + " 张图片的文件大小无效，请重新选择。";
           return;
         }
-        if (file.size > 8 * 1048576) {
-          status.textContent = "第 " + (fileIndex + 1) + " 张图片超过单张 8MB 上限。";
+        if (file.size > 10 * 1048576) {
+          status.textContent = "第 " + (fileIndex + 1) + " 张图片超过单张 10MB 上限。";
           return;
         }
         totalBytes += file.size;
@@ -5859,7 +5913,8 @@
     if (isPolicy) {
       var dp = data.dispatch || {};
       nodes.push(el("h3", null, "分发结论（这条消息会走哪条路）"));
-      nodes.push(el("p", { class: "hint" }, "去向：" + esc(dispatchPlanLabel(dp.plan))));
+      var dispatchLabel = SKIP_REASON_LABELS[dp.reason] || dispatchPlanLabel(dp.plan);
+      nodes.push(el("p", { class: "hint" }, "去向：" + esc(dispatchLabel)));
       if (dp.reason) {
         nodes.push(el("p", { class: "hint" }, "依据：" + esc(String(dp.reason))));
       }

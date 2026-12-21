@@ -152,6 +152,9 @@ class ImageBlacklistCommand:
     """
 
     name = "群守卫拉黑图片"
+    command_group = "图片管理"
+    command_group_order = 30
+    command_order = 10
     aliases = ()
     admin_only = True
     #: ⚠️ **保留「全局」这一类词，但执行层一律拒绝**（理由见 `_run` 里那段注释）：
@@ -166,7 +169,7 @@ class ImageBlacklistCommand:
     arg_words = ("全局", "global", "all", "*")
     pattern = None
     help = "用法：群守卫拉黑图片 —— 把本条消息里的图片拉进**本群**黑名单（仅管理员）"
-    #: 详细说明（面板「群内命令」页与群守卫帮助都会显示）。
+    #: 详细说明（面板「群内命令」页显示）。
     detail = (
         "把**本条消息里的图**加进本群黑名单。用法：带上那张图（或引用它），再发这条命令。\n"
         "**只对本群生效。** 全局拉黑（所有群都生效）在群里**不允许**——\n"

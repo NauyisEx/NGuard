@@ -19,7 +19,8 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from core.log import get_logger
-from features.cache_feature import drop_dedup_cache
+from features.cache_feature import CACHE_CONFIG_KEYS, configure_cache, drop_dedup_cache
+from features.context_feature import CONTEXT_CONFIG_KEYS, configure_history
 from features.webui_group_actions import build_group_handlers
 from features.webui_image_actions import build_image_handlers
 from features.settings_feedback import describe_advisories, describe_failures, one_line
@@ -118,6 +119,12 @@ def build_write_handlers(services: Mapping[str, Any]) -> dict[str, Any]:
         # 抹掉。合并现值再叠加本次提交，才是"只改提交的那些键"。
         merged = {**settings.as_dict(), **accepted}
         settings.replace_values(merged)
+        dedup = _service("dedup")
+        history = _service("history")
+        if accepted.keys() & set(CACHE_CONFIG_KEYS) and callable(getattr(dedup, "configure", None)):
+            configure_cache(dedup, settings)
+        if accepted.keys() & set(CONTEXT_CONFIG_KEYS) and callable(getattr(history, "configure", None)):
+            configure_history(history, settings)
         # 判定依据（阈值 / 词表 / 插件级提示词）变了 → 复读缓存立刻过期。
         # 不清的话，旧内容会被当成「已判过、不违规」直接略过，新依据永远不生效。
         drop_dedup_cache(services)
@@ -271,7 +278,8 @@ def build_write_handlers(services: Mapping[str, Any]) -> dict[str, Any]:
             return json_err(f"保存失败：{type(exc).__name__}", 503)
         # 判定依据（**本群提示词** / 阈值 / 词表）变了 → 清掉复读缓存，
         # 让之前被略过的内容重新送审。只清本群，不动别的群。
-        drop_dedup_cache(services, group_ref)
+        if saved:
+            drop_dedup_cache(services, group_ref)
         # 如实回报：哪几项成功、哪几项为什么没成（禁止假成功）
         #: 结构化说明同 settings/save：中文名 + 范围 + 你填的值 + 去哪改。
         return json_ok(

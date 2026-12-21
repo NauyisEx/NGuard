@@ -34,7 +34,7 @@ try:  # pragma: no cover - 取决于加载方式
     from .core.assembly import FeatureRegistry
     from .core.log import get_logger
     from .core.pipeline import GuardPipeline
-    from .core.policy import MODE_FULL, MODE_NOTIFY_ONLY, PolicyResolver, parse_enforcement_mode
+    from .core.policy import PolicyResolver
     from .core.stages import StagePipeline
     # ⚠️ 这两个分支**必须导入同一组名字**。曾经这里漏了 core.version ——
     # 冷启动走 except 分支一切正常，**热重载**走 try 分支就 `mark_loaded` 未定义，
@@ -57,7 +57,7 @@ except ImportError:  # pragma: no cover - AstrBot 实际加载路径
     from core.log import get_logger
     from core.version import __version__, mark_loaded, stamp
     from core.pipeline import GuardPipeline
-    from core.policy import MODE_FULL, MODE_NOTIFY_ONLY, PolicyResolver, parse_enforcement_mode
+    from core.policy import PolicyResolver
     from core.stages import StagePipeline
     from features import BUILTIN_FEATURES, SUPPORTED_PLATFORMS
     from features import command_hint
@@ -287,38 +287,18 @@ class NGuardPlugin(Star):
         if not self._store or not self._store.ready:
             _log.warning("[N-Guard] ⚠️ 持久化不可用，违规记录不会落盘（禁言升级将失效）。")
 
-        self._log_platform_prerequisites(settings)
+        self._log_platform_prerequisites()
+        for warning in settings.warnings():
+            _log.warning("[N-Guard] 配置告警：%s", warning)
 
-    def _log_platform_prerequisites(self, settings: Settings) -> None:
-        """说明平台前提（依据一手文档，见 ``docs/PLATFORM-CAPABILITY.md``）。
-
-        **刻意不把"没有管理员权限"当成故障告警。** 不授予机器人管理员权限是一种
-        **刻意的安全姿势** —— 限制代码出问题时的爆炸半径。此时插件依然有价值：
-        识别违规 + 邮件上报，由管理员人工处置。
-
-        把它当异常来喊，是把一种合理的部署姿态误判成了故障（旧项目就是这么做的）。
-        """
-        mode = parse_enforcement_mode(
-            settings.get_str(keys.ENFORCEMENT_MODE, MODE_FULL)
+    def _log_platform_prerequisites(self) -> None:
+        _log.info(
+            "[N-Guard] 普通违规按群设置处置，黑名单按表处置。撤回和禁言需要对应的平台权限。"
         )
-        if mode == MODE_NOTIFY_ONLY:
-            _log.info(
-                "[N-Guard] 当前为「只上报」模式：仅发送通知，不做撤回 / 禁言 / 群内发言。"
-                "适用于不授予机器人管理员权限的场景（管理员收到通知后人工处置）。"
-            )
-        else:
-            _log.info(
-                "[N-Guard] 当前为「全权处置」模式：撤回 / 禁言要求机器人在群内**是管理员**"
-                "（普通成员只能撤回自己的消息，平台会返回 40062003）。"
-                "若不打算授予管理员权限，请把「处置模式」改为「只上报」。"
-            )
         _log.info(
             "[N-Guard] 另需在 QQ 开放平台开启「接收所有消息」（GROUP_MESSAGE_CREATE），"
             "否则机器人只能收到 @ 自己的消息，群聊审核将名存实亡。"
         )
-
-        for warning in settings.warnings():
-            _log.warning("[N-Guard] 配置告警：%s", warning)
 
     def _on_config_warn(self, message: str) -> None:
         _log.warning("[N-Guard] 配置告警：%s", message)

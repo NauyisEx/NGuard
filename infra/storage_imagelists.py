@@ -103,8 +103,8 @@ def _label_for_owner(conn: Any, group_ref: str) -> str:
     """该群**用户自己填的备注**（``group_bindings.label``），没有则空串。
 
     ★ 口径必须与面板一致（``features/webui_view_common.group_name_maps``）：
-    备注 = 绑定记录里的 ``label``（私聊「群守卫新建绑定 <备注>」或面板建绑定
-    时填的那个）。**刻意不用平台群名**（``group_meta.name``）—— 群名会被群主
+    备注 = 绑定记录里的 ``label``（在控制台「群与绑定」页建绑定时填的那个）。
+    **刻意不用平台群名**（``group_meta.name``）—— 群名会被群主
     改，改了表名跟着变就成了"我明明没动，名字自己变了"，反而更难认。
     """
     token = str(group_ref or "").strip()
@@ -153,11 +153,7 @@ def delete_block_reason(definition: Mapping[str, Any] | None) -> str:
 #: 条目哈希的字符集：sha256 十六进制。**不猜**别的形态。
 _HEX_RE = re.compile(r"^[0-9a-f]{16,64}$")
 
-#: 单次匹配最多比对多少条（**可配上限的兜底**）。
-#:
-#: 为什么必须有：旧实现把 ``LIMIT 2000`` 写死在 SQL 里，超出的老条目**静默失效**
-#: （在库里但拦不住）—— 那是本项目最忌讳的一类缺陷。现在这条是"保护值"，
-#: 撞上时会**打日志告警**（不静默），真实上限由调用方按配置传入。
+#: 单次相似图片比对的感知指纹数量上限。原图和前缀通过复合主键独立查询。
 MAX_MATCH_ROWS = 20000
 
 #: ``defs`` 表里允许被"表设置"修改的列（白名单，不接受任意列名拼 SQL）。
@@ -174,8 +170,8 @@ DEFAULT_PHASH_DISTANCE = 16
 
 #: ``defs`` 表里允许被"表设置"修改的列（白名单，不接受任意列名拼 SQL）。
 _UPDATABLE = frozenset({
-    "name", "enabled", "force", "recall", "notify", "warn", "mute",
-    "mute_seconds", "escalate_llm", "severity", "global_scope",
+    "name", "enabled", "recall", "notify", "warn", "mute",
+    "mute_seconds", "severity", "global_scope",
     "phash_max_distance", "phash_enable",
 })
 
@@ -187,8 +183,8 @@ _UPDATABLE = frozenset({
 #: ``len(_DEF_COLS_LIST)`` 比，**不需要在第二处再写一个魔法数字** ——
 #: 本项目踩过"两处各写 17，谁都以为对方对"的亏。
 _DEF_COLS_LIST: tuple[str, ...] = (
-    "id", "name", "enabled", "force", "recall", "notify", "warn", "mute",
-    "mute_seconds", "escalate_llm", "severity", "global_scope", "builtin",
+    "id", "name", "enabled", "recall", "notify", "warn", "mute",
+    "mute_seconds", "severity", "global_scope", "builtin",
     "group_owner", "phash_max_distance", "created_at", "updated_at",
     "phash_enable",
 )
@@ -219,20 +215,18 @@ def _row_to_def(row: Iterable[Any]) -> dict[str, Any]:
             "（`_DEF_COLS_LIST` 与 `_row_to_def` 必须同步）"
             % (len(values), len(_DEF_COLS_LIST))
         )
-    (lid, name, enabled, force, recall, notify, warn, mute, mute_seconds,
-     escalate, severity, global_scope, builtin, group_owner,
+    (lid, name, enabled, recall, notify, warn, mute, mute_seconds,
+     severity, global_scope, builtin, group_owner,
      phash_max_distance, created_at, updated_at, phash_enable) = values
     return {
         "id": int(lid),
         "name": str(name or ""),
         "enabled": bool(enabled),
-        "force": bool(force),
         "recall": bool(recall),
         "notify": bool(notify),
         "warn": bool(warn),
         "mute": bool(mute),
         "mute_seconds": int(mute_seconds or 0),
-        "escalate_llm": bool(escalate),
         "severity": int(severity or 0),
         "global_scope": bool(global_scope),
         "builtin": bool(builtin),
@@ -439,17 +433,17 @@ class ImageListMixin:
         group_owner: str, fields: Mapping[str, Any],
     ) -> int:
         now = time.time()
-        cols = ["name", "enabled", "force", "recall", "notify", "warn", "mute",
-                "mute_seconds", "escalate_llm", "severity", "global_scope",
+        cols = ["name", "enabled", "recall", "notify", "warn", "mute",
+                "mute_seconds", "severity", "global_scope",
                 "builtin", "group_owner", "phash_max_distance",
                 "created_at", "updated_at", "phash_enable"]
         values: dict[str, Any] = {
             "name": name,
             "enabled": 1,
             #: 新表默认**只撤回**：与老行为（命中图片黑名单就撤回）一致，
-            #: 其余后果（警告/通知/禁言/强制）默认关 —— 不替用户预设更严的动作。
-            "force": 0, "recall": 1, "notify": 0, "warn": 0, "mute": 0,
-            "mute_seconds": 600, "escalate_llm": 0, "severity": 10,
+            #: 其余后果（警告/通知/禁言）默认关 —— 不替用户预设更严的动作。
+            "recall": 1, "notify": 0, "warn": 0, "mute": 0,
+            "mute_seconds": 600, "severity": 10,
             "global_scope": _as_bool(global_scope, True),
             "builtin": _as_bool(builtin, False),
             "group_owner": str(group_owner or ""),
@@ -757,11 +751,11 @@ class ImageListMixin:
             try:
                 cur = self._conn.execute(
                     "INSERT INTO image_list_defs"
-                    " (name, enabled, force, recall, notify, warn, mute,"
-                    "  mute_seconds, escalate_llm, severity, global_scope, builtin,"
+                    " (name, enabled, recall, notify, warn, mute,"
+                    "  mute_seconds, severity, global_scope, builtin,"
                     "  group_owner, phash_max_distance, created_at, updated_at,"
                     "  phash_enable)"
-                    " VALUES (?,1,0,1,0,0,0,600,0,10,0,1,?,?,?,?,1)",
+                    " VALUES (?,1,1,0,0,0,600,10,0,1,?,?,?,?,1)",
                     (name, token, DEFAULT_PHASH_DISTANCE, now, now),
                 )
                 self._conn.commit()
@@ -1014,8 +1008,8 @@ class ImageListMixin:
         —— 早期版本有，但那个"全局"其实藏在群策略里、面板看不到，
         用户看到的"跟随全局"和实际数值对不上（2026-10-22 当场质疑）。
 
-        ★ 与旧实现的区别：不再有"只查最近 2000 条"的**静默**截断。
-        这里用 ``row_budget`` 兜底，撞上限会**打日志告警**（不静默丢）。
+        精确匹配通过主键查询已保存的完整指纹和前缀，覆盖全部生效条目。
+        只有感知比对使用 ``row_budget``，超出时记录告警。
         """
         if not self.ready:
             return []
@@ -1039,60 +1033,49 @@ class ImageListMixin:
             defs = self._lists_for_group_locked(group_ref)
             if not defs:
                 return []
-            ids = [int(d["id"]) for d in defs]
-            marks = ",".join("?" for _ in ids)
-            rows = self._conn.execute(
-                "SELECT list_id, hash, phash FROM image_list_items"
-                f" WHERE list_id IN ({marks}) ORDER BY created_at DESC LIMIT ?",
-                (*ids, row_budget + 1),
-            ).fetchall()
+            by_id = {int(d["id"]): d for d in defs}
+            best: dict[int, dict[str, Any]] = {}
+            # 主键是 (list_id, hash)。单张图最多 57 个前缀，查询量与条目总数无关。
+            if len(digest) >= DEFAULT_MIN_PREFIX:
+                prefixes = [digest[:n] for n in range(DEFAULT_MIN_PREFIX, min(64, len(digest)) + 1)]
+                marks = ",".join("?" for _ in by_id)
+                tokens = ",".join("?" for _ in prefixes)
+                exact = self._conn.execute(
+                    "SELECT list_id, hash FROM image_list_items"
+                    f" WHERE list_id IN ({marks}) AND hash IN ({tokens})",
+                    (*by_id, *prefixes),
+                )
+                for list_id, candidate in exact:
+                    lid = int(list_id)
+                    if lid not in best or len(candidate) > len(best[lid]["hash"]):
+                        best[lid] = {**by_id[lid], "via": "exact", "distance": 0, "hash": candidate}
+
+            # 精确命中的表已经确定。只读取其余启用相似比对且有可用指纹的条目。
+            ids = [lid for lid, d in by_id.items()
+                   if phash and lid not in best and d["phash_enable"] and d["phash_max_distance"] > 0]
+            rows = []
+            if ids:
+                marks = ",".join("?" for _ in ids)
+                rows = self._conn.execute(
+                    "SELECT list_id, hash, phash FROM image_list_items"
+                    f" WHERE list_id IN ({marks}) AND phash <> '' ORDER BY created_at DESC LIMIT ?",
+                    (*ids, row_budget + 1),
+                ).fetchall()
         if len(rows) > row_budget:
-            #: **不许静默截断**：被截掉的行等于"在库里但拦不住"。
             _log.warning(
-                "[N-Guard] 图片黑名单待比对行数超过本次预算（%d），请调大"
-                " `advanced.image_list_match_rows` 或给表瘦身",
+                "[N-Guard] 图片黑名单相似比对超过预算（%d），可调整 advanced.image_list_match_rows",
                 row_budget,
             )
             rows = rows[:row_budget]
 
-        by_id = {int(d["id"]): d for d in defs}
-        best: dict[int, dict[str, Any]] = {}
-        #: 第一轮：精确轨（无歧义，先做完）
-        if digest:
-            for list_id, raw_hash, _phash in rows:
-                candidate = str(raw_hash or "")
-                if len(candidate) < DEFAULT_MIN_PREFIX:
-                    continue
-                if digest.startswith(candidate):
-                    info = dict(by_id[int(list_id)])
-                    info.update({"via": "exact", "distance": 0, "hash": candidate})
-                    best[int(list_id)] = info
-        #: 第二轮：感知轨（**逐表判开关**：关着的表只走上面的精确轨）
-        if phash:
-            for list_id, raw_hash, stored in rows:
-                lid = int(list_id)
-                if lid in best:
-                    continue
-                info = by_id.get(lid)
-                if info is None:
-                    continue
-                #: ★ 表级开关。缺字段（老替身/老库）按**开**处理 —— 与升级前一致，
-                #: 不能按"关"处理：那会让升级那一刻感知轨整体消失且毫无提示。
-                if not bool(info.get("phash_enable", True)):
-                    continue
-                limit = int(info.get("phash_max_distance", 16))
-                if limit <= 0:
-                    #: 0 = 这张表只做精确匹配（用户显式填 0 的语义）。
-                    continue
-                probe = str(stored or "")
-                if not probe:
-                    continue
-                distance = perceptual.distance(probe, phash)
-                if distance <= limit:
-                    hit = dict(info)
-                    hit.update({"via": "phash", "distance": distance,
-                                "hash": str(raw_hash or "")})
-                    best[lid] = hit
+        for list_id, raw_hash, stored in rows:
+            lid = int(list_id)
+            if lid in best:
+                continue
+            info = by_id[lid]
+            distance = perceptual.distance(str(stored), phash)
+            if distance <= int(info["phash_max_distance"]):
+                best[lid] = {**info, "via": "phash", "distance": distance, "hash": str(raw_hash)}
         #: 排序：命中距更小优先（冲突时调用方只看第一条也能拿到最像的那个）
         return sorted(best.values(), key=lambda d: (int(d.get("distance") or 0), int(d["id"])))
 
@@ -1115,10 +1098,10 @@ def _ensure_def_row(
     now = time.time()
     cur = conn.execute(
         "INSERT INTO image_list_defs"
-        " (name, enabled, force, recall, notify, warn, mute, mute_seconds,"
-        "  escalate_llm, severity, global_scope, builtin, group_owner,"
+        " (name, enabled, recall, notify, warn, mute, mute_seconds,"
+        "  severity, global_scope, builtin, group_owner,"
         "  phash_max_distance, created_at, updated_at, phash_enable)"
-        " VALUES (?,1,0,1,0,0,0,600,0,10,?,?,?,?,?,?,1)",
+        " VALUES (?,1,1,0,0,0,600,10,?,?,?,?,?,?,1)",
         (name, 1 if global_scope else 0, 1 if builtin else 0, group_owner,
          DEFAULT_PHASH_DISTANCE, now, now),
     )

@@ -122,7 +122,7 @@ BUILTIN_FEATURES: tuple[FeatureSpec, ...] = (
     # ⚠️ 这里原先写的是"插在 image_hash 之后"，与实际锚点不符（2026-10-17 更正）。
     # ⚠️ 必须排在 image 之后 —— 锚点 `vision_prepare` 得先存在，否则装配期直接报错（不静默）。
     CACHE_FEATURE,
-    # wordlist 把词表匹配阶段**插在 collect 之后**，并提供 wordlist 服务。
+    # 词表在图片哈希之后、图片去重之前执行，OCR 复用已下载的图片。
     WORDLIST_FEATURE,
     # members 提供「群成员名录」服务：从消息里积累见过的成员，
     # 供面板按群勾选批量设置免审。必须排在 services 之后（要读 store）。
@@ -148,11 +148,11 @@ BUILTIN_FEATURES: tuple[FeatureSpec, ...] = (
     # groupmeta 提供群资料服务（面板显示群名/接收设置；未开通时如实降级）。
     # 依赖 store / platforms / clock，因此必须排在 services 与 platform 之后。
     GROUPMETA_FEATURE,
-    # pairing 提供群绑定服务（私聊生成授权码 → 群内发码 → 自动识别）。
+    # pairing 提供群绑定服务（控制台生成绑定码 → 群内发码 → 自动识别）。
     PAIRING_FEATURE,
     COMMANDS_FEATURE,
-    # command_catalog 把命令清单包成服务（面板「群内命令」页与群内「群守卫帮助」共用），
-    # 并挂一条人人可用的帮助命令。放在 commands 之后即可 —— 它运行期才读注册表。
+    # command_catalog 把命令清单包成服务，供面板「群内命令」页与群内管理员提示共用。
+    # 放在 commands 之后即可 —— 它运行期才读注册表。
     COMMAND_CATALOG_FEATURE,
     # startup_checks 要读**已加载的分群策略**，才能回答“这套配置到底会不会拦截到东西”。
     # 读全局值是错的：judge_provider_id / notify_email_to 这些字段按群配置，

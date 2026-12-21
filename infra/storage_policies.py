@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any
+from typing import Any, Mapping
 
 from core.log import get_logger
 
@@ -70,16 +70,17 @@ class GroupPolicyMixin:
 
     def _has_binding(self, group_ref: str) -> bool | None:
         with self._lock:
-            try:
-                row = self._conn.execute(
-                    "SELECT 1 FROM group_bindings WHERE group_ref=? AND status='bound'"
-                    " LIMIT 1",
-                    (group_ref,),
-                ).fetchone()
-            except Exception as exc:
-                # 老库 / 替身存储可能没有这张表 —— 判不了就不拦（见方法文档）
-                _log.warning("[N-Guard] 无法查询群绑定（不拦）：%s", type(exc).__name__)
-                return None
+            return self._has_binding_locked(group_ref)
+
+    def _has_binding_locked(self, group_ref: str) -> bool | None:
+        try:
+            row = self._conn.execute(
+                "SELECT 1 FROM group_bindings WHERE group_ref=? AND status='bound' LIMIT 1",
+                (group_ref,),
+            ).fetchone()
+        except Exception as exc:
+            _log.warning("[N-Guard] 无法查询群绑定（不拦）：%s", type(exc).__name__)
+            return None
         return row is not None
 
     async def set_group_policy(self, group_ref: str, field: str, value: str) -> bool:
@@ -95,35 +96,35 @@ class GroupPolicyMixin:
 
         判不了（``None``）时**放行**：那是"缺少判据"，不是"没有绑定"。
         """
-        if not self.ready:
-            return False
+        return await self.set_group_policies(group_ref, {field: value})
+
+    async def set_group_policies(self, group_ref: str, fields: Mapping[str, str]) -> bool:
+        """一次保存同一群的所有合法字段，开关、时段和执行动作一起生效。"""
         group = str(group_ref or "").strip()
-        name = str(field or "").strip()
-        if not group or not name:
+        if not self.ready or not group or not fields:
             return False
-        if await self.is_group_bound(group) is False:
-            _log.warning(
-                "[N-Guard] 拒绝写入分群配置：群标识 %s… 没有任何生效绑定 ——"
-                " 这份配置永远不会被用到（身份以绑定为准）。请先绑定这个群。",
-                group[:12],
-            )
+        values = {str(k or "").strip(): str(v) for k, v in fields.items()}
+        if "" in values:
             return False
         try:
-            await asyncio.to_thread(self._set_group_policy, group, name, str(value))
+            return await asyncio.to_thread(self._set_group_policies, group, values)
         except Exception as exc:
-            _log.warning("[N-Guard] 写入分群策略失败：%s", exc)
+            _log.warning("[N-Guard] 写入分群策略失败，整批已回滚：%s", exc)
             return False
-        return True
 
-    def _set_group_policy(self, group_ref: str, field: str, value: str) -> None:
-        with self._lock:
-            self._conn.execute(
+    def _set_group_policies(self, group_ref: str, fields: Mapping[str, str]) -> bool:
+        with self._lock, self._conn:
+            if self._has_binding_locked(group_ref) is False:
+                _log.warning("[N-Guard] 群 %s… 未绑定，无法写入分群配置。", group_ref[:12])
+                return False
+            stamp = time.time()
+            self._conn.executemany(
                 "INSERT OR REPLACE INTO group_policies (group_ref, field, value, updated_at)"
                 " VALUES (?,?,?,?)",
-                (group_ref, field, value, time.time()),
+                [(group_ref, name, value, stamp) for name, value in fields.items()],
             )
             self._bump_kv(self._conn, KV_GROUP_POLICY_VERSION)
-            self._conn.commit()
+            return True
 
     async def unset_group_policy(self, group_ref: str, field: str = "") -> int:
         """删除某群的某条覆盖；``field`` 为空则删除该群的全部覆盖。"""

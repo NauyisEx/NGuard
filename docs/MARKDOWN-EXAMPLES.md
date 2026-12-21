@@ -18,7 +18,7 @@
 
 ```buttons
 查看群规 | https://example.com/rules
-群守卫帮助 | /群守卫帮助
+查看可用命令 | /群守卫帮助
 ```
 ````
 

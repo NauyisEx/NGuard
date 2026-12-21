@@ -56,7 +56,7 @@ from dataclasses import asdict
 import pathlib
 from typing import Any, Mapping
 
-from core import keys
+from core import review_defaults as defaults
 from core.features import FeatureContext, FeatureSpec
 from core.log import get_logger
 from core.models import RawInbound
@@ -67,7 +67,7 @@ _log = get_logger()
 SELFTEST_CONFIG_KEYS: tuple[str, ...] = ()
 
 #: 被测文本的长度上限（与送审口径一致：再长也会被采集层截断）。
-MAX_TEXT_CHARS = 4000
+MAX_TEXT_CHARS = defaults.TEXT_CHARS
 
 #: 群标识的长度上限（零信任：它来自面板输入，不是可信数据）。
 MAX_GROUP_REF_CHARS = 128
@@ -90,13 +90,9 @@ PROBE_GROUP_REF = "SELFTEST-GROUP"
 MODE_JUDGE = "judge"
 MODE_POLICY = "policy"
 MODES: tuple[str, ...] = (MODE_JUDGE, MODE_POLICY)
-#: 测试页一次最多几张图。与生产口径取齐（``vision_image_max`` 默认 3），留 1 张余量：
-#: 超出的会**如实拒绝**并说明，而不是悄悄只测前几张。
-MAX_TEST_IMAGES = 4
-
-#: 单张上传的字节上限（bytes）。生产取字节的上限是 ``advanced.image_max_mb``（默认 5MB）；
-#: 这里放宽到 8MB 只是为了让"略超一点"的图也能测 —— 真正的裁剪仍由生产阶段做。
-MAX_TEST_IMAGE_BYTES = 8 * 1024 * 1024
+#: 测试台覆盖默认附件数量和生产单图大小，另有独立的请求总体积限制。
+MAX_TEST_IMAGES = defaults.ATTACHMENTS
+MAX_TEST_IMAGE_BYTES = defaults.IMAGE_MB * 1024 * 1024
 
 #: 一次请求里所有图片的字节上限（base64 前）。超过直接拒绝，**不"尽力读一半"**。
 MAX_TEST_IMAGES_TOTAL_BYTES = 20 * 1024 * 1024
@@ -554,7 +550,7 @@ async def _run_selftest_body(
         #: 取自决策产出（``Decision.actions``），**不是**执行结果：
         #: 模拟里根本没有执行，所以这份列表是"会发生什么"的**依据**。
         #: ⚠️ 它是**判定出的动作集**，不等于"实际会发生"：真实执行时还会
-        #: 因处置阈值 / 生效范围（只上报等）/ 冷却防抖而被跳过 —— 例如 MUTE
+        #: 因处置阈值 / 生效范围/ 冷却防抖而被跳过 —— 例如 MUTE
         #: 可能返回 ``mute/skipped（未达到禁言阈值）``。面板若照字面展示成
         #: "会执行的动作"会**夸大**，所以另给一条口径说明给前端兜底。
         result["planned_actions"] = [str(getattr(a, "value", a)) for a in actions]

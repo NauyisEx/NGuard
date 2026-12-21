@@ -99,6 +99,11 @@ class ConfiguredGate:
             self._note_once(envelope, "group_not_configured", "尚未配置")
             return DispatchDecision(DispatchPlan.IGNORE, "group_not_configured")
         if not getattr(policy, "review_enabled", True):
+            if (
+                bool(getattr(policy, "review_schedule_enabled", False))
+                and not bool(getattr(policy, "review_schedule_active", True))
+            ):
+                return DispatchDecision(DispatchPlan.IGNORE, "group_review_schedule_inactive")
             self._note_once(envelope, "group_review_disabled", "已在配置里关闭审核")
             return DispatchDecision(DispatchPlan.IGNORE, "group_review_disabled")
         return None
@@ -176,6 +181,9 @@ class SetGroupPolicyCommand:
     """`群守卫设置 <字段> <值>` —— 给本群加一条覆盖。"""
 
     name = "群守卫设置"
+    command_group = "审核配置"
+    command_group_order = 20
+    command_order = 10
     aliases = ()
     admin_only = True
     #: 参数语法：第一个 token 必须是已知字段名，其后允许自由文本（值可能是任意字符串）。
@@ -184,7 +192,7 @@ class SetGroupPolicyCommand:
     arg_fields = ALLOWED_FIELDS
     arg_first_field = True
     help = "用法：群守卫设置 <字段> <值>　（字段列表见「群守卫查看」）"
-    #: 详细说明（面板「群内命令」页与群守卫帮助都会显示）。
+    #: 详细说明（面板「群内命令」页显示）。
     detail = (
         "在群里直接改**本群配置**的某一项，不用回面板。\n"
         "字段名与面板上的一致（例如 min_severity / review_enabled）；\n"
@@ -225,13 +233,16 @@ class UnsetGroupPolicyCommand:
     """`群守卫清除 [字段]` —— 删除本群的一条或全部覆盖。"""
 
     name = "群守卫清除"
+    command_group = "审核配置"
+    command_group_order = 20
+    command_order = 20
     aliases = ()
     admin_only = True
     #: 参数语法：字段名，或关键字「全部」。
     arg_fields = ALLOWED_FIELDS
     arg_words = ("全部",)
     help = "用法：群守卫清除 <字段>　或　群守卫清除 全部"
-    #: 详细说明（面板「群内命令」页与群守卫帮助都会显示）。
+    #: 详细说明（面板「群内命令」页显示）。
     detail = (
         "把本群的某一项配置**恢复成默认**（清掉这条覆盖）。\n"
         "发「全部」则是把本群配置整个清空 —— ⚠️ 清空后本群变回「未配置」，就不再审核它了。\n"
@@ -263,10 +274,13 @@ class ShowGroupPolicyCommand:
     """`群守卫查看` —— 查看本群当前生效的覆盖与字段说明。"""
 
     name = "群守卫查看"
+    command_group = "审核配置"
+    command_group_order = 20
+    command_order = 30
     aliases = ()
     admin_only = True
     help = "用法：群守卫查看 —— 查看本群的策略覆盖"
-    #: 详细说明（面板「群内命令」页与群守卫帮助都会显示）。
+    #: 详细说明（面板「群内命令」页显示）。
     detail = (
         "列出本群**已经改过**的配置项（只显示被覆盖过的，没改过的不列）。\n"
         "想知道「这个群到底动过什么」就用它。\n"
@@ -368,7 +382,7 @@ GROUP_FEATURE = FeatureSpec(
     name="group",
     provide=provide,
     install=install,
-    description="群配置：每个群一份独立配置（提示词/模型/处置/收件人），未配置的群不审核",
+    description="群配置：每群独立审核策略，可设每日定时审核时段；未配置的群不审核",
 )
 
 

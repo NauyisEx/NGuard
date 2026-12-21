@@ -37,13 +37,11 @@ from .context import (
 )
 from .ducktype import is_action_result, is_rule_result
 from .decision import (
-    DISPOSITION_KINDS,
     MATERIAL_IMG_HITS,
     DecisionConfig,
     decide,
     mute_seconds_for_decision,
     table_hits,
-    disposition_short_circuit,
     wordlist_summary,
 )
 from .mute_guard import MuteGuard, WINDOW_SECONDS
@@ -58,6 +56,7 @@ from .llm_reasons import (
 )
 from .rule_names import RULE_LLM
 from .models import (
+    AttachmentKind,
     CODE_FAILED,
     CODE_TIMEOUT,
     ActionKind,
@@ -137,6 +136,9 @@ class CollectStage:
         kinds = attachment_kinds(envelope.attachments)
         if kinds:
             materials["attachment_kinds"] = tuple(k.value for k in kinds)
+            image_slots = sum(a.kind == AttachmentKind.IMAGE for a in envelope.attachments)
+            if image_slots:
+                materials["image_slots"] = image_slots
             pending = non_text_attachments(envelope.attachments)
             if pending:
                 # 图片/视频本身还没被审 —— 记录待办，等图片审查链落地后由它接手
@@ -279,52 +281,23 @@ class JudgeStage:
             )
 
         results: list[RuleResult] = []
-        #: ★ **① 命中即短路**（规格 §3.5 / §12.3）：把**模型规则放到最后跑**，
-        #: 本地规则一跑完就检查"是否已经有处置依据、且没人要求从严" ——
-        #: 满足就**跳过模型调用**（省时间 + 省钱），并把跳过写成**可见**的结果。
-        #:
-        #: ⚠️ 三条不许含糊：
-        #: * 短路的是**模型调用**，不是处置 —— 撤回/禁言/通知照常执行；
-        #: * 跳过**必须可见**：为每个被跳过的规则产出一条 `undecided`（说明原因）
-        #:   ＋一条 note（`judge:llm_skipped:wordlist`），否则"省了没有"无法验证、
-        #:   也无法发现"短路条件写宽了 ⇒ 该审的没审"；
-        #: * **演练模式不短路**：演练要看全貌，跳过模型会让预演结果不完整。
+        # 先收齐文字和图片的命中事实，再决定是否需要调用模型。
         model_rules = tuple(r for r in rules if _is_model_rule(r))
         local_rules = tuple(r for r in rules if not _is_model_rule(r))
         for rule in local_rules:
             results.append(await self._run_rule(rule, context, rule_ctx))
 
         skip_reason = ""
-        #: ★ v0.68.2：**图片黑名单命中也算"已有处置依据"**。
-        #:
-        #: 真机事故（2026-10-23）：用户发一张**已拉黑**的 48MP 手机原图，感知指纹
-        #: 命中、判定已经是"违规"，但短路判据**只认词表**（`wl_hits`），于是照常调用
-        #: 模型 —— 而送审的是 4.63 MiB 原图 base64（16MP 上限让它没法被缩放），
-        #: 8 次 12s 超时 + 退避 = **131 秒**才撤回。用户原话：
-        #: 「已经拉黑的图片算了感知指纹就不该送大模型啊」。
-        #:
-        #: ⚠️ 必须**在这里**收集：下面那次 `MATERIAL_IMG_HITS` 的写入在模型**之后**，
-        #: 那时再判断已经晚了（模型已经等完了）。两处共用同一个变量，避免"判据一份、
-        #: 落库另一份"的漂移。
         image_hits = tuple(
             item
             for result in results
             for item in (getattr(result, "hit_lists", ()) or ())
         )
         if model_rules:
-            if context.policy.dry_run:
-                skip_reason = ""      # 演练：照常跑完
-            elif (not context.policy.notify_only
-                  and _ocr_recall_hit(context.materials.get("wl_hits") or ())):
-                #: ★ v0.71.0：OCR 命中且**实际会撤回** → 不再调用模型。
-                #: 用户定案（2026-11-04）：消息已撤回就不管了；撤回失败也只写失败，
-                #: 不补送模型。演练/只上报模式下没有实际撤回，仍按原流程送审。
-                skip_reason = "ocr_recall"
-            elif disposition_short_circuit(_short_circuit_hits(context)):
+            text_hits = table_hits(context.materials)
+            if text_hits:
                 skip_reason = "wordlist"
-            elif disposition_short_circuit(image_hits):
-                #: 与词表**同一口径**：只有勾了撤回/禁言/警告的图片表才算处置依据；
-                #: 只勾「通知」的图片表仍然要送模型（它本来就是个信号表）。
+            elif image_hits:
                 skip_reason = "image"
         if skip_reason:
             for rule in model_rules:
@@ -332,14 +305,7 @@ class JudgeStage:
                 results.append(
                     RuleResult.undecided(
                         name,
-                        #: ⚠️ ``reason`` 是**关键字专用**参数（``RuleResult.undecided``
-                        #: 的签名是 ``(cls, rule, *, reason="", elapsed_ms=0)``）。
-                        #: 2026-10-13 真机事故：这里曾按位置传参 ⇒ **TypeError** ⇒
-                        #: 阶段框架捕获 ⇒ 整段 ``rule_results`` 被丢弃 ⇒ ``decide``
-                        #: 判成"不违规"、``act`` 无事可做。表象是"命中处置型词表后，
-                        #: 除了抢先的撤回/禁言，别的后果（群内通知/通知管理员）
-                        #: 全都不发生"，而日志只留下一句 ``stage:judge:error:TypeError``。
-                        reason=f"跳过：命中本地规则已给出处置依据（short_circuit:{skip_reason}）",
+                        reason=f"跳过：已命中本地黑名单（short_circuit:{skip_reason}）",
                     )
                 )
         else:
@@ -432,23 +398,7 @@ class DecideStage:
             strike_count=context.strike_count,
             wordlist_hits=hits,
         )
-        updated = context.evolve(decision=decision)
-        #: ★ 「只上报」把**强制词表**的动作集收窄成了"只能通知" —— 这件事必须**可见**。
-        #:
-        #: 不给这条诊断的话，用户看到的是「我明明勾了强制执行 + 撤回，怎么只发了一条通知」，
-        #: 而**他查不出原因**：记录里没有、邮件里也没有 —— 这就是"配了却不生效"的观感，
-        #: 也就是本项目最忌讳的**静默少做**。
-        #: （决策本身是纯函数、不能写诊断，所以由本阶段把"收窄发生了"这件事落到 diagnostics。）
-        declared = wordlist_summary(hits)
-        if bool(declared["force"]) and not config.allow_disposition:
-            dropped = [
-                kind.value for kind in declared["actions"] if kind in DISPOSITION_KINDS
-            ]
-            if dropped:
-                updated = updated.note(
-                    f"decide:narrowed:observe_only:{'+'.join(dropped)}"
-                )
-        return StageResult.cont(updated)
+        return StageResult.cont(context.evolve(decision=decision))
 
 
 class ActStage:
@@ -533,23 +483,20 @@ class ActStage:
             #: ⚠️ ``selftest`` 与 ``simulate`` **必须各用各的原因串**：
             #: 它们都"不处置"，但来源不同（一个绕过门、一个走真实分发链），
             #: 混成一个串会让面板诊断与事后统计分不清是哪种跳过。
-            reason = (
-                "selftest"
-                if context.selftest
-                else (
-                    "simulate"
-                    if context.simulate
-                    else (
-                        "dry_run"
-                        if context.policy.dry_run
-                        else (
-                            "observe_only"
-                            if context.is_observe_only
-                            else "no_violation"
-                        )
-                    )
-                )
-            )
+            if context.selftest:
+                reason = "selftest"
+            elif context.simulate:
+                reason = "simulate"
+            elif not context.policy.review_enabled:
+                reason = "review_disabled"
+            elif context.policy.dry_run:
+                reason = "dry_run"
+            elif context.is_observe_only:
+                reason = "observe_only"
+            elif context.decision and context.decision.violated:
+                reason = "no_actions"
+            else:
+                reason = "no_violation"
             return StageResult.cont(context.note(f"act:skipped:{reason}"))
 
         decision = context.decision
@@ -603,7 +550,6 @@ class ActStage:
         suppressed_mute = False
         if (
             ActionKind.MUTE in wanted
-            and bool(wl_summary["force"])
             and ActionKind.MUTE in tuple(wl_summary["actions"])
             #: ★ 抢先已经**真的禁言过**（规格 §12.4）⇒ 同一份 MuteGuard 会认为
             #: "刚禁过"，于是这里会**误报**一条 `suppressed_recent` 证据
@@ -871,8 +817,7 @@ class RecordStage:
                 context.note(f"record:failed:{type(exc).__name__}")
             )
         if not changed:
-            # **不许当成成功。** 这一步必须显式留痕，因为在「只上报」这类
-            # 无人值守的部署里，它是"禁言升级悄悄失效"的唯一线索。
+            # 未写入时保留诊断信息，避免把失败的记录计入累计违规。
             return StageResult.cont(context.note("record:not_changed"))
         return StageResult.cont(context.note("record:stored"))
 
@@ -1139,96 +1084,18 @@ class BackfillEnqueueStage:
 # ---------------------------------------------------------------------------
 
 
-def _ocr_recall_hit(hits: Any) -> bool:
-    """OCR 命中项里是否有**实际会执行的撤回**。
-
-    只认带 ``ocr=True`` 的项；普通文字词表的短路仍走原判据。
-    调用方先排除 dry_run；这里再排除 notify_only（只上报不会真撤回）。
-    """
-    try:
-        for item in hits or ():
-            if not isinstance(item, Mapping):
-                continue
-            if item.get("ocr") and item.get("recall"):
-                return True
-    except Exception:
-        return False
-    return False
-
-
-def _short_circuit_hits(context: ReviewContext) -> tuple[Any, ...]:
-    """送给通用短路判据的命中项。
-
-    ``notify_only`` 下 OCR 命中不会真撤回，不能让它触发“已有处置依据”的
-    通用短路；普通文字词表仍按原契约处理（不扩大本次改动范围）。
-    """
-    hits = tuple(context.materials.get("wl_hits") or ())
-    if getattr(context.policy, "notify_only", False):
-        return tuple(item for item in hits if not (isinstance(item, Mapping) and item.get("ocr")))
-    return hits
-
-
 def decision_config_from_policy(context: ReviewContext) -> DecisionConfig:
-    """从策略快照构造决策配置。
-
-    刻意**不**从 ``Settings`` 重新读一遍 —— 决策必须与分发/范围判断
-    使用同一份策略快照，否则会出现"范围判断用的旧配置、处置用的新配置"。
-
-    动作集合取 ``policy.effective_actions`` 而不是 ``policy.actions``：
-    在「只上报」模式下，需要管理员权限的动作会被**在这里**收窄掉，
-    于是它们根本不会被尝试，也就不会产生注定失败的 API 调用。
-    """
+    """普通违规严格使用本群已勾选的动作，递增禁言只调整时长。"""
     policy = context.policy
     return DecisionConfig(
         min_severity=policy.min_severity,
-        actions=policy.effective_actions,
-        # ⚠️ v0.64.0：敏感词专属的「可疑信号动作集」**配置项**已删（敏感词改由
-        # 「词表实体」表达）。但**仍有**规则会产出 `Verdict.SUSPECT` ——
-        # `core/rules/llm.py:233` 的「疑似提示词注入」（模型判合规但内容带注入特征）。
-        #
-        # ★ 删的是**开关**，不是**保护**（2026-10-13）：
-        # 旧配置项的默认值是 `(NOTIFY,)`，也就是说"疑似注入 ⇒ 通知管理员"这条
-        # **默认行为本来就存在**。如果这里顺手传 `()`，等于**静默拿掉一条安全通知** ——
-        # 那正是本项目最忌讳的"静默少做"（用户要的是少几个旋钮，不是少一层告警）。
-        # ⇒ 固定成 `(NOTIFY,)`：不再可配，但保护照旧。
-        # （仍会记录 suspect 标记、禁止写缓存；`core/decision.py` 的 suspect 分支不动。）
-        suspect_actions=(ActionKind.NOTIFY,),
-        # ⚠️ **递增禁言必须跟着处置模式一起收窄。**
-        #
-        # 只收窄 `actions` 是不够的：`decide()` 在达到 punish_threshold 时会把
-        # MUTE **补回** 动作集合，于是「只上报」模式下依然会禁言 ——
-        # 收窄在决策层被击穿，"限制爆炸半径"这个核心承诺就落空了。
-        punish_enable=policy.punish_enable and not policy.notify_only,
+        actions=policy.actions,
+        suspect_actions=(ActionKind.NOTIFY,) if ActionKind.NOTIFY in policy.actions else (),
+        punish_enable=policy.punish_enable and ActionKind.MUTE in policy.actions,
         punish_threshold=policy.punish_threshold,
         mute_default_seconds=getattr(policy, "mute_default_seconds", 0),
         punish_durations=policy.punish_durations,
         punish_max_seconds=policy.punish_max_seconds,
-        #: ★ 「只上报」**必须能压住"强制词表"**（用户 2026-10-13 定案："只上报管用"）。
-        #:
-        #: ⚠️ 这一行是"配了却不生效"的**活教材**：`allow_disposition` 字段本身、
-        #: 它内部的收窄逻辑、以及 4 条用例**都先写好了**，但这个桥**从来没传过它**
-        #: ⇒ 用户的裁决在生产里**根本没生效**，而用例全绿（它们直接构造
-        #: `DecisionConfig`）。这就是本项目的"**测的是替身、不是真实路径**"。
-        #: ⇒ 现在补上，并且有一条**走真实桥**的契约用例钉死它
-        #: （`tests/test_wordlist_decision_contract.py::test_observe_only_is_wired_from_policy`）。
-        #:
-        #: 为什么必须收在**这一层**：`force` 命中的动作来自**词表**、不走
-        #: `config.actions` ⇒ 不收窄就是**整条绕开**"只上报"，
-        #: 而 `punish_enable` 那个历史击穿点（`decide` 把 MUTE 补回动作集）已经证明过
-        #: "收窄漏一处 = 承诺落空"。
-        allow_disposition=not policy.notify_only,
-        # ---- v0.63.0 的五个「直接处置通道」字段已移除 ----------------------
-        #
-        # 它们被"**词表自带后果 + 是否强制**"取代（v0.64.0，规格 §3/§13.3）：
-        # 强制与否是**词表自己的属性**（`word_list_defs.force`），经
-        # `materials["wl_hits"]` 传进决策层，**不再经过这里**。
-        # ⇒ 本函数现在的职责只剩"把群策略快照翻译成 DecisionConfig"。
-        # ⚠️ 「只上报」的收窄现在落在**三处**，缺一不可：
-        #    ① `actions=policy.effective_actions`（群动作塌成只通知）；
-        #    ② `punish_enable`（递增禁言不许把 MUTE 补回来）；
-        #    ③ `allow_disposition`（**强制词表**的动作集也要塌成只通知）。
-        #    前两处是历史击穿点，第三处是它的第二次 —— 每一处都必须有**走真实桥**
-        #    的用例（只测 `decide` 的函数级用例**测不出漏接线**）。
     )
 
 

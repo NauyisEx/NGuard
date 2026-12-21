@@ -43,27 +43,7 @@ def _has_image(envelope: MessageEnvelope) -> bool:
     return False
 
 
-def _user_text(envelope: MessageEnvelope) -> str:
-    """**用户自己写的正文**（不含 ``[图片] xxx.jpg`` 这类附件标签）。
-
-    为什么要单独区分它（2026-10-04 真机事故）
-    ----------------------------------------
-    "送审文本"（``compose_audit_text``）里含**附件标签与文件名**，
-    拿它当复读指纹会出事：**同一张图重复发送时文件名相同** →
-
-    * 第二条起被 ``CacheGate`` 以 ``dedup_hit`` 拦下，**图片完全不进审核**
-      （图片黑名单因此永远跑不到，表现为"拉黑不生效"）；
-    * 而真正该做这件事的**图片复读缓存**（按图片内容哈希）因为"文本非空"
-      从不短路 —— 它的统计长期是 ``entries: 0``，等于白写。
-
-    所以：**纯图片消息（没有用户正文）不参与文本复读去重**，
-    交给按内容哈希的图片复读去做（那才是正确的指纹）。
-    """
-    try:
-        return str(getattr(envelope, "text", "") or "").strip()
-    except Exception:
-        return ""
-
+DEFAULT_MAX_HITS = 10
 DEFAULT_MAX_PER_GROUP = 500
 DEFAULT_TTL_MINUTES = 60
 DEFAULT_FINGERPRINT_LEN = 32
@@ -76,16 +56,10 @@ DEFAULT_FINGERPRINT_LEN = 32
 #: * 反过来，**文本的缓存不该跟着变长** —— 聊天语境变化快，长 TTL 会让
 #:   "上周判过的一句话"继续被当成"已判过"。
 #:
-#: ⚠️ 刻意**不设"永不过期"**（虽然 ``ttl_minutes=0`` 技术上支持）：
-#: 1. 缓存是**纯内存**的，整进程重启即清空 —— "永久"名不副实；
-#: 2. 更要紧的是**误判固化**：缓存只存"全部规则判定通过"，
-#:    一旦某张擦边图被偶发误判为通过，长 TTL 会让它长期不再送审。
-#:    30 天是"覆盖长时间重复出现"与"误判能自愈"之间的折中。
-#: 3. ``image_max_hits`` **必须保留**（见模块开头的安全约束②）：
-#:    它是防止"重复发够次数就永久豁免"的那道阀。
-DEFAULT_IMAGE_TTL_MINUTES = 43200       # 30 天
+#: 缓存通过结果的期限和重复次数都有限，减少一次漏判对后续审核的影响。
+DEFAULT_IMAGE_TTL_MINUTES = 10_080  # 7 天
 DEFAULT_IMAGE_MAX_PER_GROUP = 2000      # 比文本大：图片条目多、且每条更值钱
-DEFAULT_IMAGE_MAX_HITS = 20             # 与文本一致：安全阀，别设 0
+DEFAULT_IMAGE_MAX_HITS = 10
 
 
 def _subject_of(envelope: MessageEnvelope) -> str:
@@ -124,7 +98,7 @@ def _subject_of(envelope: MessageEnvelope) -> str:
 class RepeatDedup:
     """复读去重缓存。实现 :class:`core.ports.DedupPort`。
 
-    ⚠️ **缓存落盘**（2026-10-09）。图片 TTL 默认 30 天（见
+    ⚠️ **缓存落盘**（2026-10-09）。图片 TTL 默认 7 天（见
     ``DEFAULT_IMAGE_TTL_MINUTES``，注释写着"表情包长期重复出现"），
     可缓存原先只在内存里 —— **一重启就归零**，于是早就判过、不必再审的
     表情包与复读被重新送进模型，直接变成费用。用户原话：
@@ -148,7 +122,7 @@ class RepeatDedup:
         enabled: bool = True,
         max_per_group: int = DEFAULT_MAX_PER_GROUP,
         ttl_minutes: int = DEFAULT_TTL_MINUTES,
-        max_hits: int = 0,
+        max_hits: int = DEFAULT_MAX_HITS,
         fingerprint_len: int = DEFAULT_FINGERPRINT_LEN,
         clock: Any = None,
         image_max_per_group: int = DEFAULT_IMAGE_MAX_PER_GROUP,
@@ -156,20 +130,13 @@ class RepeatDedup:
         image_max_hits: int = DEFAULT_IMAGE_MAX_HITS,
         store: Any = None,
     ) -> None:
-        self.enabled = bool(enabled)
-        self.max_per_group = max(1, int(max_per_group))
-        self.ttl_seconds = max(0, int(ttl_minutes)) * 60
-        #: 0 表示不设上限（不推荐，但允许运营自己决定）
-        self.max_hits = max(0, int(max_hits))
-        self.fingerprint_len = max(8, min(int(fingerprint_len), 64))
         self._clock = clock
-
-        #: **图片**独立参数（见模块顶部 DEFAULT_IMAGE_* 的取舍说明）。
-        #: 注意 TTL=0 仍然是"不过期"，但**容量上限永远生效** ——
-        #: 所以"不过期"≠"无限增长"，仍受 LRU 约束。
-        self.image_max_per_group = max(1, int(image_max_per_group))
-        self.image_ttl_seconds = max(0, int(image_ttl_minutes)) * 60
-        self.image_max_hits = max(0, int(image_max_hits))
+        self.configure(
+            enabled=enabled, max_per_group=max_per_group, ttl_minutes=ttl_minutes,
+            max_hits=max_hits, fingerprint_len=fingerprint_len,
+            image_max_per_group=image_max_per_group, image_ttl_minutes=image_ttl_minutes,
+            image_max_hits=image_max_hits,
+        )
 
         #: 群键 → OrderedDict[消息键, [存入时间, 命中次数]]
         #:
@@ -180,14 +147,27 @@ class RepeatDedup:
         self._image_groups: dict[str, OrderedDict[str, list[Any]]] = {}
         self._hits_total = 0
         self._suppressed_total = 0
-        # Persistent capacity cleanup is a recovery/maintenance operation.
-        # Running its window-function DELETE on every message made the
-        # synchronous moderation path scan the full cache repeatedly.
-        self._disk_caps_enforced = False
 
         #: 落盘镜像（可为 None store —— 嵌入式调用 / 单测不需要库）。
         #: 镜像本身不抛异常；失败只记账，去重照常按内存工作。
         self._mirror = DedupMirror(store)
+
+    def configure(
+        self, *, enabled: bool, max_per_group: int, ttl_minutes: int,
+        max_hits: int, fingerprint_len: int, image_max_per_group: int,
+        image_ttl_minutes: int, image_max_hits: int,
+    ) -> None:
+        """装配、读库和面板修改复用同一套限制，保留各阶段持有的服务实例。"""
+        self.enabled = bool(enabled)
+        self.max_per_group = max(1, int(max_per_group))
+        self.ttl_seconds = max(0, int(ttl_minutes)) * 60
+        self.max_hits = max(0, int(max_hits))
+        self.fingerprint_len = max(8, min(int(fingerprint_len), 64))
+        self.image_max_per_group = max(1, int(image_max_per_group))
+        self.image_ttl_seconds = max(0, int(image_ttl_minutes)) * 60
+        self.image_max_hits = max(0, int(image_max_hits))
+        # 仅首次加载及配置更改后校验磁盘容量，避免逐条消息扫描持久化缓存。
+        self._disk_caps_enforced = False
 
     # -- 持久化 -------------------------------------------------------------
 
@@ -367,8 +347,8 @@ class RepeatDedup:
         if not hashes:
             return None
         group_key = f"{envelope.platform_id}|{envelope.group_ref}"
-        # 排序：同一条消息里两张图的顺序不影响"是不是同一组图"
-        digest = hashlib.sha256("|".join(sorted(hashes)).encode("utf-8")).hexdigest()
+        # 旧缓存可能来自未调用模型的纯图片。更新指纹并保留多图顺序，旧记录自然过期。
+        digest = hashlib.sha256(("v2|" + "|".join(hashes)).encode("utf-8")).hexdigest()
         return group_key, f"{group_key}|img:{digest[: self.fingerprint_len]}"
 
     # -- 句柄化的查询 / 写入（文本与图片共用同一套 LRU 语义）------------------
@@ -539,14 +519,12 @@ class RepeatDedup:
         纯卡片）会共享同一个指纹而互相命中 —— 表现为"群里发第二张图之后，
         所有图片都不再被审核"。这是一个会静默吃掉整条审查通道的缺陷。
 
-        **纯图片消息也必须返回 None**（2026-10-04 真机事故）：图片的"送审文本"
-        只是 ``[图片] 文件名``，用**文件名**当复读指纹会——
-        ① 把同一张图的重复发送拦在 ``CacheGate``（图片黑名单因此永远跑不到）；
-        ② 让本该按内容哈希工作的图片复读缓存从不生效。
-        图片的复读由 :meth:`check_images` / :meth:`store_images` 负责。
+        带图消息不能仅用正文或文件名去重。纯图片由图片哈希去重，
+        图文混发则需要同时审核两部分。被截断的内容也不能复用前缀的结论。
         """
-        if _has_image(envelope) and not _user_text(envelope):
-            # 纯图片（无用户正文）→ 不进文本去重，交给图片复读
+        if (_has_image(envelope) or getattr(envelope, "omitted_attachments", 0)
+                or getattr(envelope, "text_truncated", False)
+                or getattr(envelope, "quoted_truncated", False)):
             return None
         try:
             fingerprint = self.fingerprint(_subject_of(envelope))

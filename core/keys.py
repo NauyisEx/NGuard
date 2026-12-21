@@ -151,7 +151,7 @@ ADV_JUDGE_MODEL_CONCURRENCY = "advanced.judge_model_concurrency"
 """
 
 ADV_JUDGE_CONCURRENCY_WAIT_MS = "advanced.judge_concurrency_wait_ms"
-"""额度全满时最多等多少毫秒找一个空位（默认 1500）。0 = 立刻返回 busy（不计失败）。"""
+"""额度全满时最多等多少毫秒找一个空位（默认 3000）。0 = 立刻返回 busy（不计失败）。"""
 
 #: **模型告警专用收件人**（运维告警）—— 与各群的"违规通知收件人"是两回事。
 #: 用户「你没有给专门的模型超时告警通知的邮件地址」；旧实现读的是插件级
@@ -186,14 +186,6 @@ JUDGE_SYSTEM_PROMPT = "judge_system_prompt"
 
 MIN_SEVERITY = "min_severity"
 """触发处置的最低严重度（0–10）。低于它的违规只记录不处置。"""
-
-ENFORCEMENT_MODE = "enforcement_mode"
-"""处置模式：``full`` = 按动作列表执行；``notify_only`` = 只发通知，不做任何平台写操作。
-
-``notify_only`` 是为「不授予机器人管理员权限」这一**刻意的安全姿势**准备的：
-先让机器人只识别 + 上报，由管理员人工处置。这样即使代码有缺陷，
-爆炸半径也被限制在"多发一封邮件"，而不是"误撤回/误禁言"。
-"""
 
 ACTIONS = "actions"
 """处置动作集合。"""
@@ -291,7 +283,7 @@ DEDUP_MAX_HITS = "dedup_max_hits"
 #: 的那道安全阀（见 infra/dedup.py 模块开头的三条安全约束）。
 
 DEDUP_IMAGE_TTL_MINUTES = "dedup_image_ttl_minutes"
-"""图片缓存有效期（分钟）。默认 43200 = 30 天；0 = 不过期（不推荐，见 dedup.py 说明）。"""
+"""图片缓存有效期（分钟）。默认 10080 = 7 天；0 = 不过期（不推荐，见 dedup.py 说明）。"""
 
 DEDUP_IMAGE_CACHE_SIZE = "dedup_image_cache_size"
 """每群**图片**缓存条数上限（LRU）。与文本分开计，互不挤占。"""
@@ -337,7 +329,7 @@ GROUP_BINDING_ENABLE = "advanced.group_binding_enable"
 
 QQ 开放平台只给不透明 ``group_openid``，且**机器人没收到消息时拿不到任何群标识**。
 本机制用于把"人类认得出的群"与 openid 对应起来：
-私聊生成授权码 → 在目标群发出 → 插件认出该群并绑定。
+控制台生成绑定码 → 在目标群发出 → 插件认出该群并绑定。
 
 ⚠️ 绑定记录里用户自填的「真实群号」**未经验证**，只作显示用途。
 """
@@ -347,14 +339,7 @@ QQ 开放平台只给不透明 ``group_openid``，且**机器人没收到消息�
 # ---------------------------------------------------------------------------
 
 GROUP_POLICY_ENABLE = "advanced.group_policy_enable"
-"""分群策略开关。
-
-开启后管理员可用群内命令给本群单独设置判定阈值与处置姿态
-（例如某群只上报、某群门槛更低）。覆盖存在数据库里，不占用配置项。
-
-⚠️ 关掉后本群的配置完全不生效，群内命令也会一并消失 —— 只影响审核行为，
-不影响"绑定 / 备注"这件事（那是 ``GROUP_BINDING_ENABLE`` 管的）。
-"""
+"""分群策略开关。群的审核时段、普通违规处置和本地规则在控制台配置。"""
 
 # ---------------------------------------------------------------------------
 # 顶层 · 图片哈希黑名单
@@ -411,7 +396,7 @@ VISION_IMAGE_MAX = "vision_image_max"
 """单条消息**送给视觉模型**的图片张数上限（超限如实披露，不静默丢弃）。"""
 
 VISION_TOTAL_MAX_MB = "vision_total_max_mb"
-"""单条消息送审图片的**总体积预算**（MB）。超预算先强制重编码，仍超则从尾部丢弃并披露。"""
+"""单条消息送审图片的**总体积预算**（MB）。超预算先尝试压缩，再跳过放不下的图片并披露。"""
 
 VISION_NORMALIZE_ENABLE = "vision_normalize_enable"
 """送审前是否归一化（动图取首帧 / 白底合成 / 缩长边 / 转格式）。"""

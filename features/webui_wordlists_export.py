@@ -107,14 +107,12 @@ async def build_export(
         payload_lists.append({
             "name": str(definition.get("name") or ""),
             "enabled": bool(definition.get("enabled")),
-            "force": bool(definition.get("force")),
             "recall": bool(definition.get("recall")),
             #: ★ 第 4 类后果：群内通知。导出**必须带上**它（否则导回去就丢了 —— 静默少一项）。
             "warn": bool(definition.get("warn")),
             "notify": bool(definition.get("notify")),
             "mute": bool(definition.get("mute")),
             "mute_seconds": int(definition.get("mute_seconds") or 0),
-            "escalate_llm": bool(definition.get("escalate_llm")),
             "severity": int(definition.get("severity") or 0),
             "global_scope": bool(definition.get("global_scope")),
             "targets": [str(t) for t in (definition.get("targets") or [])],

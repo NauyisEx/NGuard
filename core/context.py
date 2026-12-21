@@ -195,14 +195,8 @@ class ReviewContext:
 
     @property
     def should_act(self) -> bool:
-        """是否应当执行处置动作。
-
-        判据是**决策产出的动作集合**，而不是"是否违规"：
-        命中敏感词会产出 `notify`（非处置型动作）但 `violated=False`，
-        这时仍然要发出通知 —— 用 `violated` 当闸门会让"通知管理员复核"
-        这个功能根本不会触发。
-        """
-        if self.selftest or self.simulate:
+        """处置要求本群允许审核，且本轮有已勾选的动作。"""
+        if self.selftest or self.simulate or not self.policy.review_enabled:
             return False
         if not self.decision or not self.decision.actions:
             return False

@@ -66,12 +66,12 @@ MAX_ITEMS_PAGE = 500
 
 #: 可被「表设置」修改的字段（白名单）。**不接受任意列名** —— 那是注入面。
 _EDITABLE = (
-    "force", "recall", "warn", "notify", "mute", "mute_seconds",
-    "escalate_llm", "severity", "enabled", "phash_max_distance", "phash_enable",
+    "recall", "warn", "notify", "mute", "mute_seconds",
+    "severity", "enabled", "phash_max_distance", "phash_enable",
 )
 
 _BOOL_FIELDS = frozenset(
-    {"force", "recall", "warn", "notify", "mute", "escalate_llm", "enabled",
+    {"recall", "warn", "notify", "mute", "enabled",
      "phash_enable"}
 )
 

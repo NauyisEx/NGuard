@@ -21,8 +21,6 @@ from typing import Any, Mapping
 
 from core.models import ActionKind
 from core.policy import (
-    MODE_FULL,
-    MODE_NOTIFY_ONLY,
     RECALL_SCOPE_DESIGNATED,
     RECALL_SCOPE_WINDOW,
 )
@@ -38,8 +36,8 @@ from .groupfield_parsers import (
     _parse_image_format,
     _parse_members,
     _parse_providers,
-    _parse_mode,
     _parse_recipients,
+    _parse_time,
     _parse_text,
 )
 
@@ -54,6 +52,9 @@ from .groupfield_parsers import (
 FIELD_SPECS: Mapping[str, tuple[Any, str]] = {
     # -- 「每群一份配置」的核心四项 ----------------------------------------
     "review_enabled": (_parse_bool, "本群审核开关（开启 / 关闭）"),
+    "review_schedule_enabled": (_parse_bool, "每日定时审核（开启 / 关闭）"),
+    "review_schedule_start": (_parse_time, "每日审核开始时间（HH:MM）"),
+    "review_schedule_end": (_parse_time, "每日审核结束时间（HH:MM）"),
     "judge_system_prompt": (_parse_text, "本群判定提示词（随消息一起交给大模型）"),
     "judge_provider_id": (_parse_text, "本群判定模型（留空用插件级默认）"),
     # 专用审图模型：**只在消息带图时**启用。用户可以因此把主模型换成更便宜的，
@@ -68,9 +69,8 @@ FIELD_SPECS: Mapping[str, tuple[Any, str]] = {
     # 免审成员：这些人的消息在本群一律不审。**群级** —— 不同群想放行的人不同。
     "exempt_users": (_parse_members, "免审成员（逗号分隔；群内可用命令加人，不必手填 ID）"),
     # -- 处置姿态 -----------------------------------------------------------
-    "enforcement_mode": (_parse_mode, "处置方式（全权处置 / 只通知）"),
     "min_severity": (_make_int(0, 10), "处置阈值（0–10）"),
-    "actions": (_parse_actions, "处置动作（可多选）"),
+    "actions": (_parse_actions, "普通违规处置动作（可留空）"),
     "punish_enable": (_parse_bool, "递增禁言（开启 / 关闭）"),
     "punish_threshold": (_make_int(1, 1000), "禁言起始次数"),
     # 普通禁言：固定时长，不受递增次数影响。0 = 本群不做普通禁言。
@@ -109,7 +109,7 @@ FIELD_SPECS: Mapping[str, tuple[Any, str]] = {
     # -- 图片送审（视觉判定）------------------------------------------------
     "review_card": (_parse_bool, "卡片文本审查（开启 / 关闭）"),
     "context_enabled": (_parse_bool, "上下文审核：附带同一发送者近期发言（开启 / 关闭）"),
-    "context_message_count": (_make_int(1, 50), "附带同一个发送者最近 N 条发言"),
+    "context_message_count": (_make_int(1, 50), "最多附带同一发送者最近 N 条发言，历史另用一份合成文本预算，优先保留最新的完整消息"),
     "context_window_seconds": (_make_int(10, 86400), "同一发送者的发言时间窗（秒）"),
     "recall_context": (_parse_bool, "连带撤回（只撤其中被判定参与违规的那几条）"),
     "recall_context_max": (_make_int(1, 50), "连带撤回最多撤几条（不含本条触发消息）"),
@@ -128,6 +128,9 @@ FIELD_SPECS: Mapping[str, tuple[Any, str]] = {
 #: ``multi`` 勾选框组 / ``provider`` 运行期模型下拉。
 FIELD_KINDS: Mapping[str, tuple[str, tuple[str, ...]]] = {
     "review_enabled": ("bool", ()),
+    "review_schedule_enabled": ("bool", ()),
+    "review_schedule_start": ("time", ()),
+    "review_schedule_end": ("time", ()),
     "judge_system_prompt": ("multiline", ()),
     "judge_provider_id": ("provider", ()),
     "vision_provider_id": ("provider", ()),
@@ -135,7 +138,6 @@ FIELD_KINDS: Mapping[str, tuple[str, tuple[str, ...]]] = {
     "judge_fallback_providers": ("provider_chain", ()),
     "notify_email_to": ("text", ()),
     "exempt_users": ("text", ()),
-    "enforcement_mode": ("choice", (MODE_FULL, MODE_NOTIFY_ONLY)),
     "min_severity": ("int", ()),
     "actions": ("multi", ("recall", "warn", "mute", "notify")),
     "punish_enable": ("bool", ()),
@@ -179,10 +181,6 @@ FIELD_OPTION_LABELS: Mapping[str, Mapping[str, str]] = {
         "mute": "禁言",
         "notify": "邮件通知管理员",
     },
-    "enforcement_mode": {
-        MODE_FULL: "撤回 / 警告 / 禁言（按「处置动作」执行）",
-        MODE_NOTIFY_ONLY: "只通知，不做任何平台操作",
-    },
     "vision_convert_format": {"jpeg": "JPEG", "png": "PNG"},
     "recall_context_scope": {
         RECALL_SCOPE_WINDOW: "窗口内全撤（推荐：不依赖模型填字段）",
@@ -217,7 +215,7 @@ _SECTION_FIELDS: Mapping[str, tuple[str, ...]] = {
         "vision_convert_quality",
     ),
     "处置与禁言": (
-        "min_severity", "actions", "mute_default_seconds",
+        "min_severity", "mute_default_seconds",
         "punish_enable", "punish_threshold", "punish_durations",
         "punish_max_seconds", "punish_window_hours",
     ),
@@ -233,10 +231,13 @@ SECTION_OTHER = "其他"
 #: 面板表单里**首要展示**的字段（其余归入"更多设置"，避免一屏塞满）。
 PRIMARY_FIELDS: tuple[str, ...] = (
     "review_enabled",
+    "review_schedule_enabled",
+    "review_schedule_start",
+    "review_schedule_end",
     "judge_system_prompt",
     "judge_provider_id",
     "judge_fallback_providers",
-    "enforcement_mode",
+    "actions",
     "mute_default_seconds",
     "notify_email_to",
 )
@@ -260,7 +261,7 @@ def default_values() -> dict[str, Any]:
 #: 的区别是**顺序有语义**，所以不能渲染成勾选框组（勾选框组的顺序由 DOM 决定，
 #: 用户改不了）。前端的渲染实现在 ``pages/console/app.js`` 的 ``renderField``。
 _PANEL_KINDS = frozenset(
-    {"bool", "int", "float", "list", "text", "multiline", "choice", "multi",
+    {"bool", "int", "float", "list", "text", "time", "multiline", "choice", "multi",
      "provider", "provider_chain"}
 )
 
@@ -275,7 +276,7 @@ def _panel_options(name: str, choices: tuple[str, ...]) -> list[dict[str, str]]:
     return [{"value": str(v), "label": str(labels.get(v, v))} for v in choices]
 
 
-def _panel_fields(name: str, label: str, value: str) -> dict[str, Any]:
+def _panel_fields(name: str, label: str, value: str, default: Any) -> dict[str, Any]:
     """把一个群配置字段翻译成面板条目。
 
     kind 的派生顺序（**固定**，与设置页同一套）：
@@ -313,7 +314,7 @@ def _panel_fields(name: str, label: str, value: str) -> dict[str, Any]:
         "value": value,
         "min": low,
         "max": high,
-        "default": default_values().get(name),
+        "default": default,
         "primary": primary,
         # 高级项要能按主题分组展开 —— 基础项没有分组（section 为空串）。
         "advanced": not primary,
@@ -330,12 +331,13 @@ def describe_for_panel(current: Mapping[str, Any] | None = None) -> list[dict[st
     每个条目都带 ``advanced`` 与 ``section``：基础项直接展示，
     高级项按 ``section`` 折叠成一个可展开的主题块（用户点名的交互）。
     """
-    merged = default_values()
+    defaults = default_values()
+    merged = dict(defaults)
     for name, value in (current or {}).items():
         if name in FIELD_SPECS:
             merged[name] = _encode(value)
     return [
-        _panel_fields(name, label, merged.get(name, ""))
+        _panel_fields(name, label, merged.get(name, ""), defaults.get(name))
         for name, (_parser, label) in FIELD_SPECS.items()
     ]
 

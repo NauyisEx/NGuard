@@ -46,13 +46,25 @@ class MessageHistory:
         clock: Any = None,
     ) -> None:
         self.enabled = bool(enabled)
-        self.max_per_sender = max(1, int(max_per_sender))
         self.max_senders = max(1, int(max_senders))
-        self.ttl_seconds = max(60, int(ttl_seconds))
-        self.text_len = max(0, int(text_len))
         self._clock = clock
         #: 发送者键 → 该发送者的发言队列（时间升序）
         self._by_sender: OrderedDict[str, deque[HistoryEntry]] = OrderedDict()
+        self.configure(max_per_sender=max_per_sender, ttl_seconds=ttl_seconds, text_len=text_len)
+
+    def configure(self, *, max_per_sender: int, ttl_seconds: int, text_len: int) -> None:
+        """只在相关限制变化时调整已存在的队列，保留最近的完整记录。"""
+        max_per_sender = max(1, int(max_per_sender))
+        text_len = max(0, int(text_len))
+        self.ttl_seconds = max(60, int(ttl_seconds))
+        if self._by_sender and (max_per_sender != self.max_per_sender or text_len != self.text_len):
+            for key, entries in self._by_sender.items():
+                self._by_sender[key] = deque(
+                    (e for e in entries if not text_len or len(e.text) <= text_len),
+                    maxlen=max_per_sender,
+                )
+        self.max_per_sender = max_per_sender
+        self.text_len = text_len
 
     # -- 写入 ---------------------------------------------------------------
 

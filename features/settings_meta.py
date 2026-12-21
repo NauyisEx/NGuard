@@ -24,10 +24,6 @@ RESTART_REQUIRED: frozenset[str] = frozenset(
     {
         keys.ADV_STORAGE_RETENTION_DAYS,  # 存储构造期
         keys.ADV_MAINTENANCE_INTERVAL_MINUTES,  # 后台任务周期
-        keys.ADV_DEDUP_FINGERPRINT_LEN,
-        "dedup_cache_size",         # 去重缓存构造期
-        "dedup_ttl_minutes",
-        "dedup_max_hits",
         keys.ADV_IMAGE_BLACKLIST_MIN_PREFIX,
     }
 )
@@ -84,10 +80,6 @@ MAX_STRING_LEN = 4000
 #:
 #: ``choices_source == "providers"`` 表示选项来自 AstrBot 的模型清单（运行期才知道）。
 KEY_CHOICES: Mapping[str, tuple[tuple[str, str], ...]] = {
-    "enforcement_mode": (
-        ("full", "撤回 / 警告 / 禁言（按「处置动作」执行）"),
-        ("notify_only", "只通知，不做任何平台操作"),
-    ),
     "actions": (
         ("recall", "撤回消息"),
         ("warn", "群内警告"),

@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from core.collect_mention import DEFAULT_MAX_MENTION_IDS
 from core.commands import CommandContext
 from core.log import get_logger
@@ -39,10 +41,13 @@ class AddExemptCommand:
     """`群守卫免审 @成员 …` —— 加入本群免审名单。"""
 
     name = "群守卫免审"
+    command_group = "免审名单"
+    command_group_order = 40
+    command_order = 10
     aliases = ("群守卫开绿灯",)
     admin_only = True
     help = ("用法：群守卫免审 @成员 —— 加入本群免审（只对本群生效）。可一次 @ 多人")
-    #: 详细说明（面板「群内命令」页与群守卫帮助都会显示）。
+    #: 详细说明（面板「群内命令」页显示）。
     detail = (
         "把某人加进**本群免审**（他的消息不再送审）。\n"
         "只对**本群**生效；同一个真人在另一个群仍会被审。\n"
@@ -69,10 +74,13 @@ class RemoveExemptCommand:
     """`群守卫取消免审 @成员 …` —— 移出本群免审名单。"""
 
     name = "群守卫取消免审"
+    command_group = "免审名单"
+    command_group_order = 40
+    command_order = 20
     aliases = ("群守卫关绿灯",)
     admin_only = True
     help = ("用法：群守卫取消免审 @成员 —— 移出本群免审（只对本群生效）。可一次 @ 多人")
-    #: 详细说明（面板「群内命令」页与群守卫帮助都会显示）。
+    #: 详细说明（面板「群内命令」页显示）。
     detail = (
         "把某人移出**本群免审**，恢复对他的审核。\n"
         "只对本群生效 —— 别的群若也加过，要去那个群再发一次。\n"
@@ -99,10 +107,13 @@ class ListExemptCommand:
     """`群守卫免审列表` —— 查看本群免审名单。"""
 
     name = "群守卫免审列表"
+    command_group = "免审名单"
+    command_group_order = 40
+    command_order = 30
     aliases = ()
     admin_only = True
     help = "用法：群守卫免审列表 —— 查看本群免审名单（只对本群生效）"
-    #: 详细说明（面板「群内命令」页与群守卫帮助都会显示）。
+    #: 详细说明（面板「群内命令」页显示）。
     detail = (
         "查看**本群免审**名单（谁的消息不会被审核）。\n"
         "只显示本群的 —— 别的群的免审名单在这里看不到，要去那个群发。\n"

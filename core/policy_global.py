@@ -15,13 +15,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import review_defaults as defaults
 from . import keys
-from .decision import DEFAULT_ACTIONS, parse_actions
+from .decision import parse_actions
 from .policy import (
-    MODE_FULL,
     RECALL_SCOPE_WINDOW,
     EffectivePolicy,
-    parse_enforcement_mode,
 )
 
 
@@ -31,7 +30,7 @@ def from_global(settings: Any) -> EffectivePolicy:
         return EffectivePolicy()
 
     tokens = settings.get_items(keys.ACTIONS, ("warn", "recall", "notify"))
-    actions = parse_actions(tokens) or DEFAULT_ACTIONS
+    actions = parse_actions(tokens)
 
     durations = tuple(
         d
@@ -49,12 +48,12 @@ def from_global(settings: Any) -> EffectivePolicy:
         exempt_group_admin=settings.get_bool(keys.EXEMPT_GROUP_ADMIN, False),
         review_card=settings.get_bool(keys.REVIEW_CARD, True),
         collect_max_audit_chars=settings.get_int(
-            keys.ADV_COLLECT_MAX_AUDIT_CHARS, 8000, minimum=256),
+            keys.ADV_COLLECT_MAX_AUDIT_CHARS, defaults.AUDIT_CHARS, minimum=256),
         image_blacklist_enable=settings.get_bool(keys.IMAGE_BLACKLIST_ENABLE, True),
         image_hash_max=settings.get_int(
-            keys.IMAGE_HASH_MAX, 4, minimum=1),
+            keys.IMAGE_HASH_MAX, defaults.HASH_IMAGES, minimum=1),
         image_max_bytes=settings.get_int(
-            keys.ADV_IMAGE_MAX_MB, 5, minimum=1)
+            keys.ADV_IMAGE_MAX_MB, defaults.IMAGE_MB, minimum=1)
         * 1024
         * 1024,
         image_timeout=settings.get_float(
@@ -65,9 +64,9 @@ def from_global(settings: Any) -> EffectivePolicy:
         ),
         # 图片送审：这些是**群配置管辖**的字段，全局这里的值只是默认值
         vision_image_max=settings.get_int(
-            keys.VISION_IMAGE_MAX, 3, minimum=0),
+            keys.VISION_IMAGE_MAX, defaults.VISION_IMAGES, minimum=0),
         vision_total_max_mb=settings.get_int(
-            keys.VISION_TOTAL_MAX_MB, 8, minimum=0),
+            keys.VISION_TOTAL_MAX_MB, defaults.VISION_TOTAL_MB, minimum=0),
         vision_normalize_enable=settings.get_bool(keys.VISION_NORMALIZE_ENABLE, True),
         vision_supported_formats=tuple(
             str(x).strip().lower()
@@ -78,7 +77,7 @@ def from_global(settings: Any) -> EffectivePolicy:
         ),
         vision_convert_format=settings.get_str(keys.VISION_CONVERT_FORMAT, "jpeg"),
         vision_convert_max_side=settings.get_int(
-            keys.VISION_CONVERT_MAX_SIDE, 1280, minimum=0),
+            keys.VISION_CONVERT_MAX_SIDE, defaults.VISION_MAX_SIDE, minimum=0),
         vision_convert_quality=settings.get_int(
             keys.VISION_CONVERT_QUALITY, 85, minimum=0, maximum=100
         ),
@@ -96,9 +95,6 @@ def from_global(settings: Any) -> EffectivePolicy:
         ),
         min_severity=settings.get_int(keys.MIN_SEVERITY, 5, minimum=0, maximum=10),
         actions=actions,
-        enforcement_mode=parse_enforcement_mode(
-            settings.get_str(keys.ENFORCEMENT_MODE, MODE_FULL)
-        ),
         punish_enable=settings.get_bool(keys.PUNISH_ENABLE, True),
         punish_threshold=settings.get_int(
             keys.PUNISH_THRESHOLD, 3, minimum=1),

@@ -4,7 +4,7 @@
 --------------------------------------------------------------------
 旧模型把词表写死成三种 ``kind``（blacklist / sensitive / danger）塞在一张
 ``word_lists`` 表里，**生效群**与**后果**散落在分群开关上。新模型把"词表"
-做成**可以自己建的实体**：每份表自带 生效群 / 后果 / 是否强制 / 词条。
+做成**可以自己建的实体**：每份表自带 生效群 / 动作 / 词条。
 
 因此是三张表，不是一张：
 
@@ -26,7 +26,7 @@
 4. **通用兜底**：危险词的生效范围由旧的 ``danger_words_enable`` 决定（只有显式开过的
    群才进 ``targets``，**不是全局**），并按 ``danger_direct_recall/mute/mute_seconds``
    的取值**分组**（同值并入同一份表）；``blacklist_direct_recall`` 置 1 的群另建
-   一份 ``force=1`` 的黑名单表。
+   一份独立的黑名单表。
 
 ★ 迁移的唯一判据是**行为不变** —— 每个群升级前后的实际行为必须一致。基准一律取
 **旧系统的 ``EffectivePolicy`` 默认值**（不是新内置表的配置，理由见 :data:`_DANGER_BASELINE`）。
@@ -69,16 +69,15 @@ MAX_ENTRY_LIMIT = 500
 #: 迁移写进去的词条来源标记（与 'manual' / 'import' 区分，便于事后追溯）。
 ENTRY_SOURCE_MIGRATED = "migrate"
 
-#: 三份内置词表：``(旧 kind, 名字, force, recall, notify, mute, mute_seconds,
-#: escalate_llm, severity, global_scope)``。**照抄设计 §4.2**。
+#: 内置表字段依次为旧 kind、名称、撤回、通知、禁言、禁言时长、严重度、全局生效。
 #:
 #: ⚠️ **危险词的 ``global_scope`` 是 0**（不是 1）：旧默认 ``danger_words_enable=False``
 #: ⇒ 只有**显式开过总闸**的群才该拦危险词，它的 ``targets`` 在迁移第 2 步填。
 #: 黑名单 / 敏感词的旧默认是 True ⇒ 全局（``global_scope=1``）。
 BUILTIN_LISTS: tuple[tuple[Any, ...], ...] = (
-    (WORD_KIND_BLACKLIST, "黑名单", 0, 1, 1, 0, 600, 0, 10, 1),
-    (WORD_KIND_SENSITIVE, "敏感词", 0, 0, 1, 0, 600, 1, 10, 1),
-    (WORD_KIND_DANGEROUS, "危险词", 1, 1, 0, 1, 600, 0, 10, 0),
+    (WORD_KIND_BLACKLIST, "黑名单", 1, 1, 0, 600, 10, 1),
+    (WORD_KIND_SENSITIVE, "敏感词", 0, 1, 0, 600, 10, 1),
+    (WORD_KIND_DANGEROUS, "危险词", 1, 0, 1, 600, 10, 0),
 )
 
 #: 旧 ``word_lists.kind`` → 内置词表名。
@@ -207,13 +206,11 @@ class WordListDefMixin:
         list_id: int | None = None,
         name: str,
         enabled: bool = True,
-        force: bool = False,
         recall: bool = False,
         warn: bool = False,
         notify: bool = False,
         mute: bool = False,
         mute_seconds: int = 600,
-        escalate_llm: bool = False,
         severity: int = 10,
         global_scope: bool = True,
         builtin: bool | None = None,
@@ -245,13 +242,11 @@ class WordListDefMixin:
             None if list_id is None else int(list_id),
             label,
             bool(enabled),
-            bool(force),
             bool(recall),
             bool(warn),
             bool(notify),
             bool(mute),
             max(0, int(mute_seconds or 0)),
-            bool(escalate_llm),
             int(severity or 0),
             bool(global_scope),
             None if builtin is None else bool(builtin),
@@ -373,8 +368,8 @@ class WordListDefMixin:
     #: ★ ``warn`` 放在**末尾**：与 ``_SCHEMA`` 的建表列序、``_migrate`` 的
     #: ``ALTER TABLE ADD COLUMN`` 追加顺序一致（三处必须同序，否则 fresh/升级两条路对不上）。
     _DEF_COLS = (
-        "d.id, d.name, d.enabled, d.force, d.recall, d.notify, d.mute,"
-        " d.mute_seconds, d.escalate_llm, d.severity, d.global_scope,"
+        "d.id, d.name, d.enabled, d.recall, d.notify, d.mute,"
+        " d.mute_seconds, d.severity, d.global_scope,"
         " d.builtin, d.created_at, d.updated_at, d.warn, d.match_level,"
         " d.ocr_image_text"
     )
@@ -406,13 +401,11 @@ class WordListDefMixin:
         list_id: int | None,
         name: str,
         enabled: bool,
-        force: bool,
         recall: bool,
         warn: bool,
         notify: bool,
         mute: bool,
         mute_seconds: int,
-        escalate_llm: bool,
         severity: int,
         global_scope: bool,
         builtin: bool | None,
@@ -428,13 +421,13 @@ class WordListDefMixin:
                 if clash is not None:
                     raise ValueError(f"词表名已存在：{name}")
                 cursor = self._conn.execute(
-                    "INSERT INTO word_list_defs (name, enabled, force, recall, warn,"
-                    " notify, mute, mute_seconds, escalate_llm, severity, global_scope,"
+                    "INSERT INTO word_list_defs (name, enabled, recall, warn,"
+                    " notify, mute, mute_seconds, severity, global_scope,"
                     " builtin, created_at, updated_at, match_level, ocr_image_text)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
-                        name, int(enabled), int(force), int(recall), int(warn),
-                        int(notify), int(mute), mute_seconds, int(escalate_llm),
+                        name, int(enabled), int(recall), int(warn),
+                        int(notify), int(mute), mute_seconds,
                         severity, int(global_scope), int(bool(builtin)), now, now,
                         -1 if match_level is None else int(match_level),
                         int(bool(ocr_image_text)),
@@ -462,13 +455,13 @@ class WordListDefMixin:
                     int(existing[2]) if ocr_image_text is None else int(bool(ocr_image_text))
                 )
                 self._conn.execute(
-                    "UPDATE word_list_defs SET name=?, enabled=?, force=?, recall=?,"
-                    " warn=?, notify=?, mute=?, mute_seconds=?, escalate_llm=?,"
+                    "UPDATE word_list_defs SET name=?, enabled=?, recall=?,"
+                    " warn=?, notify=?, mute=?, mute_seconds=?,"
                     " severity=?, global_scope=?, builtin=?, match_level=?,"
                     " ocr_image_text=?, updated_at=? WHERE id=?",
                     (
-                        name, int(enabled), int(force), int(recall), int(warn),
-                        int(notify), int(mute), mute_seconds, int(escalate_llm),
+                        name, int(enabled), int(recall), int(warn),
+                        int(notify), int(mute), mute_seconds,
                         severity, int(global_scope), keep_builtin, keep_level,
                         keep_ocr, now, list_id,
                     ),
@@ -614,24 +607,22 @@ def _def_row(row: Any, targets: list[str], entry_count: int) -> dict:
         "id": int(row[0]),
         "name": str(row[1] or ""),
         "enabled": bool(row[2]),
-        "force": bool(row[3]),
-        "recall": bool(row[4]),
-        "notify": bool(row[5]),
-        "mute": bool(row[6]),
-        "mute_seconds": int(row[7] or 0),
-        "escalate_llm": bool(row[8]),
-        "severity": int(row[9] or 0),
-        "global_scope": bool(row[10]),
-        "builtin": bool(row[11]),
-        "created_at": float(row[12] or 0.0),
-        "updated_at": float(row[13] or 0.0),
+        "recall": bool(row[3]),
+        "notify": bool(row[4]),
+        "mute": bool(row[5]),
+        "mute_seconds": int(row[6] or 0),
+        "severity": int(row[7] or 0),
+        "global_scope": bool(row[8]),
+        "builtin": bool(row[9]),
+        "created_at": float(row[10] or 0.0),
+        "updated_at": float(row[11] or 0.0),
         #: ★ 词表第 4 类后果：群内通知（在群里说一句）。缺列的旧库由迁移补 0 ⇒ 这里恒为 bool。
-        "warn": bool(row[14]),
+        "warn": bool(row[12]),
         #: ★ v0.66.7：**每张表自己的匹配档位**；``-1`` = 跟随全局默认。
         #: 缺列的旧库由 ``_migrate`` 补 ``-1`` ⇒ 升级后行为不变。
-        "match_level": int(row[15]) if row[15] is not None else -1,
+        "match_level": int(row[13]) if row[13] is not None else -1,
         #: ★ v0.71.0：这张文字词表是否参与图片文字本地 OCR（默认 0）。
-        "ocr_image_text": bool(row[16]),
+        "ocr_image_text": bool(row[14]),
         "targets": list(targets),
         "entry_count": int(entry_count),
     }
@@ -671,13 +662,13 @@ def migrate_wordlists_v2(conn: Any) -> dict:
 
         # 1) 三份内置词表（builtin=1；黑名单/敏感词 global_scope=1，危险词 =0）。
         for (
-            kind, name, force, recall, notify, mute, secs, esc, sev, gscope
+            kind, name, recall, notify, mute, secs, sev, gscope
         ) in BUILTIN_LISTS:
             conn.execute(
-                "INSERT OR IGNORE INTO word_list_defs (name, enabled, force, recall,"
-                " notify, mute, mute_seconds, escalate_llm, severity, global_scope,"
-                " builtin, created_at, updated_at) VALUES (?,1,?,?,?,?,?,?,?,?,1,?,?)",
-                (name, force, recall, notify, mute, secs, esc, sev, gscope, now, now),
+                "INSERT OR IGNORE INTO word_list_defs (name, enabled, recall,"
+                " notify, mute, mute_seconds, severity, global_scope,"
+                " builtin, created_at, updated_at) VALUES (?,1,?,?,?,?,?,?,1,?,?)",
+                (name, recall, notify, mute, secs, sev, gscope, now, now),
             )
             row = conn.execute(
                 "SELECT id FROM word_list_defs WHERE name = ?", (name,)
@@ -730,7 +721,7 @@ def migrate_wordlists_v2(conn: Any) -> dict:
                     (list_id, scope),
                 )
 
-        # 4) 通用兜底：危险词按旧总闸/取值定生效范围；黑名单直接撤回置 1 的群另建强制表。
+        # 保留旧危险词和黑名单直接撤回的分群范围。
         report["per_group_lists"] = _apply_overrides(conn, now, report, id_by_name)
 
         # 5) 幂等标记（存在即算"已迁移"）。
@@ -766,8 +757,7 @@ def _apply_overrides(
       开过的群再按 ``(recall, mute, mute_seconds)`` 取值**分组**：
       - 取 :data:`_DANGER_BASELINE` 值的群并入**内置「危险词」表**；
       - 其它取值**同值合并**成一份独立表（**不逐群建表**，否则词表页会变成一堆近似同名的表）。
-    * **黑名单直接撤回**：``blacklist_direct_recall`` 置 1 的群需要"强制"，
-      另建一份 ``force=1`` 的黑名单表（内置那份保持 ``force=0``）；**同值合并**成一份。
+    * 旧版启用直接撤回的群保留原来的独立表和作用范围。
 
     ⚠️ **基准一律取旧 ``EffectivePolicy`` 默认值**，不是新内置表的配置 ——
     否则"没有群开过 danger"的机器会让全局危险词表对所有群生效（静默放大）。
@@ -817,8 +807,8 @@ def _apply_overrides(
         name = _danger_list_name(groups, sig)
         _ensure_list(
             conn, name, groups, now,
-            enabled=True, force=True, recall=sig[0], notify=False,
-            mute=sig[1], mute_seconds=sig[2], escalate_llm=False, severity=10,
+            enabled=True, recall=sig[0], notify=False,
+            mute=sig[1], mute_seconds=sig[2], severity=10,
         )
         created += 1
         report["details"].append(
@@ -828,7 +818,7 @@ def _apply_overrides(
     if not baseline_groups and not value_groups:
         report["details"].append("危险词：没有任何群开过 danger_words_enable ⇒ 内置表 targets 为空（不生效）")
 
-    # -- 黑名单直接撤回：置 1 的群另建一份 force=1 的表（同值合并）--
+    # 旧版独立配置过直接撤回的群仍使用各自的表。
     forced = sorted(
         g for g, v in by_group.items()
         if _truthy(v.get(F_BLACKLIST_DIRECT_RECALL), False)
@@ -837,12 +827,12 @@ def _apply_overrides(
         name = _force_blacklist_name(forced)
         _ensure_list(
             conn, name, forced, now,
-            enabled=True, force=True, recall=True, notify=True,
-            mute=False, mute_seconds=600, escalate_llm=False, severity=10,
+            enabled=True, recall=True, notify=True,
+            mute=False, mute_seconds=600, severity=10,
         )
         created += 1
         report["details"].append(
-            f"黑名单直接撤回：{_fmt_groups(forced)} 置 1 ⇒ 另建「{name}」(force=1)"
+            f"黑名单直接撤回：{_fmt_groups(forced)} 置 1 ⇒ 另建「{name}」"
         )
 
     # -- 旧分群词表通道开关被关掉的群：如实报告行为变化（§11 已接受的能力回退）--
@@ -885,22 +875,20 @@ def _ensure_list(
     now: float,
     *,
     enabled: bool,
-    force: bool,
     recall: bool,
     notify: bool,
     mute: bool,
     mute_seconds: int,
-    escalate_llm: bool,
     severity: int,
 ) -> None:
     """建（或以名字复用）一份 ``global_scope=0`` 的词表，并把 ``groups`` 写进 targets。"""
     conn.execute(
-        "INSERT OR IGNORE INTO word_list_defs (name, enabled, force, recall, notify,"
-        " mute, mute_seconds, escalate_llm, severity, global_scope, builtin,"
-        " created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,0,1,?,?)",
+        "INSERT OR IGNORE INTO word_list_defs (name, enabled, recall, notify,"
+        " mute, mute_seconds, severity, global_scope, builtin,"
+        " created_at, updated_at) VALUES (?,?,?,?,?,?,?,0,1,?,?)",
         (
-            name, int(enabled), int(force), int(recall), int(notify), int(mute),
-            int(mute_seconds), int(escalate_llm), int(severity), now, now,
+            name, int(enabled), int(recall), int(notify), int(mute),
+            int(mute_seconds), int(severity), now, now,
         ),
     )
     row = conn.execute(

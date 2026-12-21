@@ -148,7 +148,7 @@ def register_routes(context: Any, services: Mapping[str, Any]) -> int:
             return json_err(f"读取图片黑名单失败：{type(exc).__name__}")
 
     async def commands_list(**_kw: Any) -> Any:
-        """群内命令清单 —— 与群内「群守卫帮助」同一数据源（命令注册表）。"""
+        """群内命令清单 —— 与群内管理员提示使用同一份命令注册表。"""
         try:
             return json_ok(await build_commands(services))
         except Exception as exc:

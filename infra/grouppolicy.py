@@ -31,10 +31,10 @@
 from __future__ import annotations
 
 import dataclasses
+from datetime import datetime
 from typing import Any, Mapping
 
 from core.log import get_logger
-from core.models import ActionKind
 from core.policy import EffectivePolicy
 
 from .grouppurge import purge_stale_fields
@@ -209,13 +209,25 @@ class GroupPolicyLayer:
             _log.warning("[N-Guard] 应用群配置失败（已退回基线）：%s", type(exc).__name__)
             resolved = base
 
-        # **通知永远是动作集合的一员**（用户明确要求：不管撤不撤回都要发邮件）。
-        # 放在这一处保证，比要求每个调用方自己记得加 notify 可靠得多。
-        if ActionKind.NOTIFY not in resolved.actions:
-            resolved = dataclasses.replace(
-                resolved, actions=(*resolved.actions, ActionKind.NOTIFY)
+        # 按消息判断，无需定时任务，也不把暂停状态写回手动开关。
+        if (resolved.review_enabled and resolved.review_schedule_enabled
+                and not _daily_review_window_active(
+                    resolved.review_schedule_start, resolved.review_schedule_end
+                )):
+            return dataclasses.replace(
+                resolved, review_enabled=False, review_schedule_active=False
             )
         return resolved
+
+
+def _daily_review_window_active(start: str, end: str, current: str = "") -> bool:
+    """判断当前服务器本地时间是否位于每日时段内，起点包含、终点不含。"""
+    clock = str(current or datetime.now().strftime("%H:%M"))
+    if start == end:
+        return True
+    if start < end:
+        return start <= clock < end
+    return clock >= start or clock < end
 
 
 
@@ -382,19 +394,32 @@ class GroupPolicy:
             except ValueError as exc:
                 errors[key] = str(exc)
 
+        if not parsed or any(key.startswith("review_schedule_") or key == "actions" for key in errors):
+            return 0, errors
         saved = 0
         # 身份先于写入：没有绑定记录的群标识一律拒收（见 infra/groupref.py）。
         # 在这里判一次、给出**可读原因**，比让每个字段各自报"写入未生效"有用得多。
         if await binding_state(self._store, group) is False:
             return 0, {str(name): UNBOUND_REASON for name in parsed}
-        for name, value in parsed.items():
+        batch = getattr(self._store, "set_group_policies", None)
+        if callable(batch):
+            values = {name: _encode(value) for name, value in parsed.items()}
             try:
-                if await self._store.set_group_policy(group, name, _encode(value)):
-                    saved += 1
-                else:
-                    errors[name] = "写入未生效"
+                if not await batch(group, values):
+                    return 0, {**errors, "*": "写入失败，本次配置未生效"}
+                saved = len(values)
             except Exception as exc:
-                errors[name] = f"写入失败（{type(exc).__name__}）"
+                return 0, {**errors, "*": f"写入失败（{type(exc).__name__}）"}
+        else:
+            # 保留对只提供逐项写入接口的存储适配器的支持。
+            for name, value in parsed.items():
+                try:
+                    if await self._store.set_group_policy(group, name, _encode(value)):
+                        saved += 1
+                    else:
+                        errors[name] = "写入未生效"
+                except Exception as exc:
+                    errors[name] = f"写入失败（{type(exc).__name__}）"
 
         if saved:
             # 写成功后**立即重载** —— 和命令路径一样，不需要重启
