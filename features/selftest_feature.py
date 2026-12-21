@@ -61,6 +61,7 @@ from core.features import FeatureContext, FeatureSpec
 from core.log import get_logger
 from core.models import RawInbound
 from core.rules import llm_trace
+from features.webui_io import json_err
 
 _log = get_logger()
 
@@ -608,13 +609,29 @@ async def _register_routes(services: Mapping[str, Any]) -> None:
     async def handler(**_kw: Any) -> Any:
         return await _handle_selftest(services, _kw)
 
+    lifecycle = services.get("lifecycle")
+    begin = getattr(lifecycle, "begin_external_request", None)
+    end = getattr(lifecycle, "end_external_request", None)
+    if callable(begin) and callable(end):
+        async def tracked_handler(**kw: Any) -> Any:
+            if not begin():
+                return json_err("N-Guard 正在重载，请稍后重试。", 503)
+            try:
+                return await handler(**kw)
+            finally:
+                end()
+
+        route_handler = tracked_handler
+    else:
+        route_handler = handler
+
     try:
         # ⚠️ 同一 route 的 GET 与 POST 必须分两次注册（框架约定，见 webui_feature）。
         # 这里只需要 POST。前缀与 webui_feature 的 ROUTE_PREFIX 一致 ——
         # 刻意写字面量而不是 import：两个功能之间不该有额外耦合。
         register(
             "/astrbot_plugin_n_guard/selftest",
-            handler,
+            route_handler,
             ["POST"],
             "测试面板：跑一条消息的完整判定，并摊开送给模型的一切",
         )

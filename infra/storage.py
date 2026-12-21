@@ -744,14 +744,24 @@ class SqliteStore(
         self._conn = conn
 
     async def close(self) -> None:
-        if self._conn is None:
+        conn = self._conn
+        if conn is None:
             return
         try:
-            await asyncio.to_thread(self._conn.close)
+            await asyncio.to_thread(self._close_connection, conn)
         except Exception as exc:
             _log.debug("[N-Guard] 关闭数据库时出错（已忽略）：%s", exc)
-        self._conn = None
-        self._ready = False
+
+    def _close_connection(self, conn: sqlite3.Connection) -> None:
+        """Serialize close with SQLite work already running in worker threads."""
+        with self._lock:
+            if self._conn is not conn:
+                return
+            try:
+                conn.close()
+            finally:
+                self._conn = None
+                self._ready = False
 
     @property
     def ready(self) -> bool:

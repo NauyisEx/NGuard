@@ -77,6 +77,9 @@ def build_outbound_sink(services: Mapping[str, Any]) -> Callable[..., None] | No
     if store is None:
         return None
     settings = services.get("settings")
+    lifecycle = services.get("lifecycle")
+    begin_child = getattr(lifecycle, "begin_child_request", None)
+    end_child = getattr(lifecycle, "end_external_request", None)
     adder = getattr(store, "add_outbound_message", None)
     if not callable(adder):
         # 老存储没有这个方法 —— 如实记一条，不静默（否则"为什么撤不了"无从查起）
@@ -105,21 +108,32 @@ def build_outbound_sink(services: Mapping[str, Any]) -> Callable[..., None] | No
             # 没有事件循环（同步调用场景）—— 只记日志，不抛。
             _log.warning("[N-Guard] 出站消息未登记（无事件循环）：%s", group_ref[:8])
             return
-        task = loop.create_task(
-            _persist(
-                adder,
-                group_ref=group_ref,
-                text=text,
-                message_id=message_id,
-                quote_ref=quote_ref,
-                platform_id=platform_id,
-                platform=platform,
-                #: 每次发送时读当前配置（不在装配时缓存）—— 改上限后无需重启。
-                max_rows=_configured_max_rows(settings),
+        tracked = callable(begin_child) and callable(end_child)
+        if tracked and not begin_child():
+            _log.debug("[N-Guard] 插件正在卸载，跳过一条迟到的出站归档写入。")
+            return
+        try:
+            task = loop.create_task(
+                _persist(
+                    adder,
+                    group_ref=group_ref,
+                    text=text,
+                    message_id=message_id,
+                    quote_ref=quote_ref,
+                    platform_id=platform_id,
+                    platform=platform,
+                    #: 每次发送时读当前配置（不在装配时缓存）—— 改上限后无需重启。
+                    max_rows=_configured_max_rows(settings),
+                )
             )
-        )
+        except Exception:
+            if tracked:
+                end_child()
+            raise
         _pending.add(task)
         task.add_done_callback(_pending.discard)
+        if tracked:
+            task.add_done_callback(lambda _task: end_child())
 
     return sink
 

@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
+import logging
 import os
 import sys
 from pathlib import Path
@@ -23,47 +25,63 @@ from typing import Any
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star, register
 
-# AstrBot 加载插件时会把插件目录加入 sys.path；测试与部分加载路径下不会。
-# 因此同时支持「包内相对导入」与「扁平导入」两种方式。
-try:  # pragma: no cover - 取决于加载方式
-    from .adapters.qq_official import event_to_raw
-    from .core import keys
-    from .core.commands import common_command_prefix, is_admin, looks_like_command
-    from .core.config import Settings
-    from .core.dispatch import DispatchChain
-    from .core.assembly import FeatureRegistry
-    from .core.log import get_logger
-    from .core.pipeline import GuardPipeline
-    from .core.policy import PolicyResolver
-    from .core.stages import StagePipeline
-    # ⚠️ 这两个分支**必须导入同一组名字**。曾经这里漏了 core.version ——
-    # 冷启动走 except 分支一切正常，**热重载**走 try 分支就 `mark_loaded` 未定义，
-    # 装配中断、插件变成禁用状态（表现为"在群里发绑定码没反应"）。
-    # 有契约测试守着两条分支的导入集合一致（tests/test_main_import_parity.py）。
-    from .core.version import __version__, mark_loaded, stamp
-    from .features import BUILTIN_FEATURES, SUPPORTED_PLATFORMS
-    from .features import command_hint
-    from .infra.clock import SystemClock
-    from .infra.data_location import ensure_data_dir
-    from .infra.reply import send_command_reply
-except ImportError:  # pragma: no cover - AstrBot 实际加载路径
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from adapters.qq_official import event_to_raw
-    from core import keys
-    from core.commands import common_command_prefix, is_admin, looks_like_command
-    from core.config import Settings
-    from core.dispatch import DispatchChain
-    from core.assembly import FeatureRegistry
-    from core.log import get_logger
-    from core.version import __version__, mark_loaded, stamp
-    from core.pipeline import GuardPipeline
-    from core.policy import PolicyResolver
-    from core.stages import StagePipeline
-    from features import BUILTIN_FEATURES, SUPPORTED_PLATFORMS
-    from features import command_hint
-    from infra.clock import SystemClock
-    from infra.data_location import ensure_data_dir
-    from infra.reply import send_command_reply
+# NGuard 当前统一使用顶层导入。AstrBot 重载会删除 main 所在的插件命名空间，
+# 但不会删除这些顶层模块。按文件路径清理 NGuard 自己的模块，确保新 main 会
+# 从更新后的文件重新导入，同时不清理其他插件碰巧使用的同名包。
+_PLUGIN_DIR = Path(__file__).resolve().parent
+_PLUGIN_IMPORT_ROOTS = {"adapters", "core", "features", "infra"}
+
+
+def _purge_cached_plugin_modules(plugin_dir: Path) -> tuple[str, ...]:
+    removed: list[str] = []
+    for module_name, module in tuple(sys.modules.items()):
+        if module_name.partition(".")[0] not in _PLUGIN_IMPORT_ROOTS:
+            continue
+        module_file = getattr(module, "__file__", None)
+        if not module_file:
+            continue
+        try:
+            Path(module_file).resolve().relative_to(plugin_dir)
+        except (OSError, ValueError):
+            continue
+        removed.append(module_name)
+
+    for module_name in removed:
+        sys.modules.pop(module_name, None)
+    return tuple(removed)
+
+
+_PURGED_MODULES = _purge_cached_plugin_modules(_PLUGIN_DIR)
+importlib.invalidate_caches()
+if _PURGED_MODULES:
+    # 更新后新 main 的插件 logger 尚未初始化，先交给标准日志系统。
+    logging.getLogger("N-Guard").info(
+        "插件重载前清理旧模块缓存：%s%s",
+        ", ".join(_PURGED_MODULES[:8]),
+        " …" if len(_PURGED_MODULES) > 8 else "",
+    )
+
+_PLUGIN_DIR_TEXT = str(_PLUGIN_DIR)
+if _PLUGIN_DIR_TEXT in sys.path:
+    sys.path.remove(_PLUGIN_DIR_TEXT)
+sys.path.insert(0, _PLUGIN_DIR_TEXT)
+
+from adapters.qq_official import event_to_raw
+from core import keys
+from core.commands import common_command_prefix, is_admin, looks_like_command
+from core.config import Settings
+from core.dispatch import DispatchChain
+from core.assembly import FeatureRegistry
+from core.log import get_logger
+from core.pipeline import GuardPipeline
+from core.policy import PolicyResolver
+from core.stages import StagePipeline
+from core.version import __version__, mark_loaded, stamp
+from features import BUILTIN_FEATURES, SUPPORTED_PLATFORMS
+from features import command_hint
+from infra.clock import SystemClock
+from infra.data_location import ensure_data_dir
+from infra.reply import send_command_reply
 
 PLUGIN_NAME = "astrbot_plugin_n_guard"
 #: 框架注册用的版本号 —— **取自 core.version 单一来源**。
@@ -139,6 +157,10 @@ class NGuardPlugin(Star):
         self._not_ready_logged = False
         self._counters: dict[str, int] = {}
         self._background: list[asyncio.Task] = []
+        self._active_requests = 0
+        self._deferred_cleanup: asyncio.Task | None = None
+        self._draining = False
+        self._resources_closing = False
         self._terminated = False
         #: 「打错命令」提示的节流表（同群同人 N 秒内只提示一次）。
         #: 为什么必须有：管理员也会连打错几次，每次都回一屏清单就是刷屏。
@@ -150,34 +172,97 @@ class NGuardPlugin(Star):
 
     async def initialize(self) -> None:
         """插件加载后调用：装配整条流水线。**永不抛异常。**"""
+        self._terminated = False
+        self._draining = False
+        self._resources_closing = False
         try:
             await self._assemble()
         except Exception as exc:
             _log.error("[N-Guard] 装配失败，插件将以禁用状态运行：%s", exc)
 
     async def terminate(self) -> None:
-        """插件卸载时调用。**必须幂等** —— 框架可能调用多次。"""
+        """插件卸载时调用。停止新请求并安全收尾消息和控制台请求。"""
         if self._terminated:
             return
         self._terminated = True
+        self._draining = True
 
-        # 先停后台任务：它们可能正持有 store / history，晚关会报错。
+        # AstrBot 重载插件时会先调用 terminate。图片下载、OCR、模型请求可能仍在途，
+        # 先排空它们，避免旧流水线在数据库关闭后继续写入。
+        deadline = asyncio.get_running_loop().time() + 10.0
+        while self._active_requests and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.05)
+        if self._active_requests:
+            _log.warning(
+                "[N-Guard] 重载时仍有 %d 条请求处理中。AstrBot 会继续重载，旧请求完成后再关闭旧存储。",
+                self._active_requests,
+            )
+
         for task in self._background:
             task.cancel()
         if self._background:
             await asyncio.gather(*self._background, return_exceptions=True)
             self._background.clear()
 
+        if self._active_requests:
+            self._deferred_cleanup = asyncio.create_task(
+                self._finish_cleanup_after_requests(),
+                name="nguard-deferred-unload-cleanup",
+            )
+            return
+
+        await self._close_resources()
+
+    async def _finish_cleanup_after_requests(self) -> None:
+        """保留旧实例依赖，直到超时后仍在运行的请求结束。"""
+        while self._active_requests:
+            await asyncio.sleep(0.05)
+        await self._close_resources()
+
+    async def _close_resources(self) -> None:
+        self._resources_closing = True
+        self._pipeline = None
         try:
             if self._store is not None:
                 await self._store.close()
         except Exception as exc:
             _log.debug("[N-Guard] 关闭存储时出错（已忽略）：%s", exc)
+        self._store = None
+        self._assembled = None
+        self._settings = None
+        self._notifier = None
+        self._llm = None
+        self._platforms = None
         _log.info("[N-Guard] 已卸载")
 
-    # ------------------------------------------------------------------
-    # 装配
-    # ------------------------------------------------------------------
+    def _begin_request(self) -> bool:
+        """登记一条真实入站消息，插件收尾期间拒绝新请求。"""
+        if self._terminated or self._draining or self._pipeline is None:
+            return False
+        self._active_requests += 1
+        return True
+
+    def _end_request(self) -> None:
+        self._active_requests = max(0, self._active_requests - 1)
+
+    def begin_external_request(self) -> bool:
+        """登记一条控制台请求，重载收尾期间返回维护提示。"""
+        if self._terminated or self._draining:
+            return False
+        self._active_requests += 1
+        return True
+
+    def end_external_request(self) -> None:
+        self._end_request()
+
+    def begin_child_request(self) -> bool:
+        """Track short-lived writes spawned by a request already in progress."""
+        if self._resources_closing:
+            return False
+        if self._draining and not self._active_requests:
+            return False
+        self._active_requests += 1
+        return True
 
     async def _assemble(self) -> None:
         from features.settings_schema import default_settings
@@ -187,7 +272,7 @@ class NGuardPlugin(Star):
         self.data_dir.mkdir(parents=True, exist_ok=True)
 
         # ---- 两阶段装配 ---------------------------------------------------
-        # 主干只提供三个「世界入口」：配置、框架上下文、数据目录。
+        # 主干只提供必要的框架入口：配置、框架上下文、数据目录与生命周期门。
         # 其余服务（存储 / 邮件 / 模型 / 去重…）全部由功能自带 ——
         # 因此**加一个需要新服务的功能不需要改这个文件**。
         assembled = FeatureRegistry(BUILTIN_FEATURES).build(
@@ -195,10 +280,12 @@ class NGuardPlugin(Star):
                 "settings": settings,
                 "context": self.context,
                 "data_dir": self.data_dir,
+                "lifecycle": self,
             }
         )
         self._assembled = assembled
         services = assembled.services
+        services["lifecycle"] = self
         # 「消息到底去哪了」的计数（``note_skip`` 的落点）交给面板 ——
         # 这是「禁止静默」的**可见**落点：以前它只在内存里，于是
         # "用户发了命令毫无反应"这种问题只能靠翻日志猜。见 features.webui_views。
@@ -309,13 +396,17 @@ class NGuardPlugin(Star):
 
     @filter.event_message_type(filter.EventMessageType.GROUP_MESSAGE)
     async def on_group_message(self, event: AstrMessageEvent) -> None:
-        """群消息入口。**异常绝不外泄** —— 一次未捕获异常就会表现为"机器人不理人"。"""
+        """群消息入口。异常绝不外泄，重载收尾期间不接收新消息。"""
+        if not self._begin_request():
+            self._count("not_ready")
+            return
         try:
             await self._handle(event)
         except Exception as exc:
             self._count("handler_error")
             _log.warning("[N-Guard] 群消息处理异常（已忽略）：%s", type(exc).__name__)
-
+        finally:
+            self._end_request()
     async def _handle(self, event: AstrMessageEvent) -> None:
         if self._pipeline is None:
             self._count("not_ready")

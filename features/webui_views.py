@@ -68,7 +68,7 @@ async def build_overview(services: Mapping[str, Any]) -> dict[str, Any]:
     store = _service(services, "store")
     # 版本与"后端是什么时候加载的" —— 用户要判断"我在面板里刷新之后
     # 看到的到底是新版还是旧版"，这两个字段是唯一的依据：
-    # **刷新页面只更新前端，后端代码要重启才会变**。
+    # 页面刷新会重新读取状态，代码版本以 AstrBot 插件加载日志为准。
     try:
         from core.version import __version__, loaded_at
 

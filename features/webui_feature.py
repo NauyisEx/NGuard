@@ -117,14 +117,33 @@ def register_routes(context: Any, services: Mapping[str, Any]) -> int:
 
     registered = 0
     read_jobs = WebReadJobs(max_active=2, max_pending=12)
+    lifecycle = _service(services, "lifecycle")
     page_services = dict(services)
     page_services["webui_read_jobs"] = read_jobs
 
     def _add(route: str, handler: Any, methods: list[str]) -> None:
         nonlocal registered
         try:
+            routed_handler = handler
+            begin = getattr(lifecycle, "begin_external_request", None)
+            end = getattr(lifecycle, "end_external_request", None)
+            if callable(begin) and callable(end):
+                async def tracked_handler(*args: Any, **kwargs: Any) -> Any:
+                    if not begin():
+                        return json_err("N-Guard 正在重载，请稍后重试。", 503)
+                    try:
+                        return await handler(*args, **kwargs)
+                    finally:
+                        end()
+
+                routed_handler = tracked_handler
             # ⚠️ 同一 route 的 GET 与 POST 必须**分两次注册**
-            register(f"{ROUTE_PREFIX}/{route}", handler, methods, ROUTE_DESCRIPTIONS.get(route, ""))
+            register(
+                f"{ROUTE_PREFIX}/{route}",
+                routed_handler,
+                methods,
+                ROUTE_DESCRIPTIONS.get(route, ""),
+            )
             registered += 1
         except Exception as exc:
             _log.warning("[N-Guard] 注册面板路由 %s 失败（已跳过）：%s", route, type(exc).__name__)
