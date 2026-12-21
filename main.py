@@ -16,12 +16,12 @@ from __future__ import annotations
 
 import asyncio
 import importlib
-import logging
 import os
 import sys
 from pathlib import Path
 from typing import Any
 
+from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star, register
 
@@ -54,8 +54,8 @@ def _purge_cached_plugin_modules(plugin_dir: Path) -> tuple[str, ...]:
 _PURGED_MODULES = _purge_cached_plugin_modules(_PLUGIN_DIR)
 importlib.invalidate_caches()
 if _PURGED_MODULES:
-    # 更新后新 main 的插件 logger 尚未初始化，先交给标准日志系统。
-    logging.getLogger("N-Guard").info(
+    # 旧模块在清理完成后，新插件日志代理已可用。
+    logger.info(
         "插件重载前清理旧模块缓存：%s%s",
         ", ".join(_PURGED_MODULES[:8]),
         " …" if len(_PURGED_MODULES) > 8 else "",
