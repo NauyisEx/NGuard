@@ -7211,7 +7211,7 @@
   /* ══════════════════════════════════════════════════════════════════
      操作台（2026-10-05）
 
-     面板上**唯一**会真正驱动机器人的地方：发消息 / 撤回 / 禁言 / 查状态 / 重判。
+     面板上**唯一**会真正驱动机器人的地方：发消息 / 撤回 / 禁言 / 移除成员 / 查状态。
      之前这些能力只能靠群内命令或自动处置触发，面板 13 个页签全是"配置 + 查看"。
 
      三条纪律直接体现在界面上：
@@ -7543,6 +7543,9 @@
       return item && typeof item === "object" && !Array.isArray(item) && typeof item.quote_ref === "string";
     }) : [];
     d.mentionable = Array.isArray(d.mentionable) ? d.mentionable.filter(function (item) {
+      return item && typeof item === "object" && !Array.isArray(item) && typeof item.ref === "string";
+    }) : [];
+    d.removable_members = Array.isArray(d.removable_members) ? d.removable_members.filter(function (item) {
       return item && typeof item === "object" && !Array.isArray(item) && typeof item.ref === "string";
     }) : [];
 
@@ -8189,6 +8192,8 @@
     var form = el("div", { class: "ui-form-grid" });
     body.appendChild(form);
     var inputs = Object.create(null);
+    var strictConfirmInput = null;
+    var strictConfirmHint = null;
     var sendPickerControls = [];
     //: 「引用哪条消息」的候选刷新器（见下面的 quote_ref 分支）。
     //: 发送成功后统一调一次，让"刚发出去的那条"立刻能被引用。
@@ -8233,7 +8238,15 @@
       manual.setAttribute("placeholder",
         sp.name === "quote_ref" ? "粘贴完整消息 ID" : "输入完整成员标识");
       manual.hidden = true;
-      var toggle = el("button", { class: "btn btn-sm", type: "button" }, manualLabel);
+      if (sp.name === "member_ref" && op.op_id === "remove_member") {
+        // 没有候选时仍允许严格的手动标识路径，输入框直接可见。
+        manual.hidden = false;
+        manual.setAttribute("placeholder", "可粘贴从原始记录复制的成员 openid");
+        manual.addEventListener("input", updateStrictConfirmHint);
+      }
+      var toggle = el("button", { class: "btn btn-sm", type: "button" },
+        (sp.name === "member_ref" && op.op_id === "remove_member")
+          ? "收起手动填写" : manualLabel);
       toggle.addEventListener("click", function () {
         manual.hidden = !manual.hidden;
         toggle.textContent = manual.hidden ? manualLabel : "收起手动填写";
@@ -8398,66 +8411,124 @@
         return;
       }
 
-      // ★ 「＠某人」：与「引用哪条消息」同一套路 —— **下拉挑**，不让人抄 32 位 openid。
-      //
-      // 为什么必须做下拉：被 @ 的值是 32 位十六进制成员标识，**手抄做不到**；
-      // 而"给个文本框让用户自己粘"在本项目已被证伪三次
-      //（"再提供一个入口" ≠ 解决问题 —— 要让这件事在**他本来就在的页面**里直接可完成）。
+      // ★ 候选下拉方便识别已见成员，手动输入可以填入不在本地名录中的 member_openid。
       if (sp.name === "mention_ref") {
-        //: ⚠️ 同上：候选为空时**保留格子并说明原因**，绝不静默退化成"纯文本框"。
-        if (!(page.mentionable || []).length) {
-          candidatePlaceholder(sp, "群成员", "这个群里还没有可 @ 的成员记录", "手动填成员标识", field);
-          return;
-        }
         var mIncoming = pf ? String(pf.mention_ref || "") : "";
-        var mKnown = (page.mentionable || []).some(function (it) {
-          return it.ref === mIncoming;
-        });
-        var mOpts = [{ value: "", label: "（不 @ 人）" }];
-        if (mIncoming && !mKnown) {
-          // 带过来的值不在候选里也**照样列出**，否则会在下拉里"凭空消失"。
-          mOpts.push({ value: mIncoming, label: "（已带入）" + mIncoming.slice(0, 12) + "…" });
-        }
-        (page.mentionable || []).forEach(function (it) {
-          var role = (it.role === "owner") ? "群主"
-                   : (it.role === "admin") ? "管理员" : "成员";
-          mOpts.push({
-            value: it.ref,
-            label: "@" + it.name + "　（" + role + "，发言 " + it.messages + " 次）",
-          });
-        });
+        var mIncomingRefs = mIncoming.split(/[\s,，;；]+/).filter(function (value) { return !!value; });
         var mPicker = el("select");
+        mPicker.multiple = true;
+        mPicker.size = Math.min(8, Math.max(3, (page.mentionable || []).length));
         sendPickerControls.push(mPicker);
         mPicker.setAttribute("aria-label", sp.label + "候选");
-        mOpts.forEach(function (o) {
-          mPicker.appendChild(el("option", { value: o.value }, esc(o.label)));
+        var mentionCandidates = page.mentionable || [];
+        mentionCandidates.forEach(function (it) {
+          var role = (it.role === "owner") ? "群主"
+                   : (it.role === "admin") ? "管理员" : "成员";
+          var option = el("option", { value: it.ref });
+          option.textContent = "@" + String(it.name || "（无昵称）") + "　（" + role
+            + "，发言 " + Number(it.messages || 0) + " 次）";
+          option.selected = mIncomingRefs.indexOf(it.ref) >= 0;
+          mPicker.appendChild(option);
         });
-        mPicker.value = mIncoming;
+        if (!mentionCandidates.length) {
+          var emptyMentionOption = el("option", { value: "" });
+          emptyMentionOption.disabled = true;
+          emptyMentionOption.textContent = "本群暂无已见成员，可手动填写";
+          mPicker.appendChild(emptyMentionOption);
+        }
 
-        var mManual = el("input", { type: "text" });
+        var mManual = el("textarea", { rows: "3" });
         mManual.setAttribute("aria-label", sp.label + "手动填写");
-        mManual.setAttribute("placeholder", sp.hint);
-        mManual.hidden = true;
-        var mToggle = el("button", { class: "btn btn-sm", type: "button" },
-          "手动填成员标识");
-        mToggle.addEventListener("click", function () {
-          mManual.hidden = !mManual.hidden;
-          mToggle.textContent = mManual.hidden ? "手动填成员标识" : "收起手动填写";
-          if (!mManual.hidden) mManual.value = mPicker.value;
+        mManual.setAttribute("placeholder", "可填写多个成员 openid，一行一个或用逗号分隔");
+        mManual.value = mIncomingRefs.filter(function (ref) {
+          return !mentionCandidates.some(function (item) { return item.ref === ref; });
+        }).join("\n");
+
+        // 保持下拉选择和手动输入分开，用户可以取消某个下拉选择。
+        // 提交时再合并、去重，发送成功后 value setter 同时清空两处。
+        inputs[sp.name] = {};
+        Object.defineProperty(inputs[sp.name], "value", {
+          get: function () {
+            var all = [];
+            Array.prototype.forEach.call(mPicker.options, function (option) {
+              if (option.selected && option.value && all.indexOf(option.value) < 0) {
+                all.push(option.value);
+              }
+            });
+            String(mManual.value || "").split(/[\s,，;；]+/).forEach(function (ref) {
+              if (ref && all.indexOf(ref) < 0) all.push(ref);
+            });
+            return all.join("\n");
+          },
+          set: function (value) {
+            mManual.value = String(value || "");
+            Array.prototype.forEach.call(mPicker.options, function (option) {
+              option.selected = false;
+            });
+          }
         });
-        mPicker.addEventListener("change", function () { mManual.value = mPicker.value; });
 
         var mBox = el("div", { class: "chain" });
         mBox.appendChild(mPicker);
-        var mAct = el("div", { class: "chainrow" });
-        mAct.appendChild(mToggle);
-        mBox.appendChild(mAct);
         mBox.appendChild(mManual);
-        //: 真实值以**文本框**为准（下拉只帮它填）—— 下拉与手动填走同一条提交路径。
-        mManual.value = mIncoming;
-        inputs[sp.name] = mManual;
         field.appendChild(mBox);
-        field.appendChild(el("div", { class: "muted chainempty" }, "候选来自本群最近发言成员。"));
+        field.appendChild(el("div", { class: "muted chainempty" },
+          "可按住 Ctrl 或 Command 多选。下拉只包含本群已见成员，手动输入可填写未见成员。两处会在发送时合并去重。"));
+        return;
+      }
+
+      // 「移除群成员」必须从可读的候选中选择，手动填写只作为平台标识兜底。
+      // 候选来自机器人已经见过的发言成员，不把它伪装成全量群成员名单。
+      if (sp.name === "member_ref" && op.op_id === "remove_member") {
+        var removable = page.removable_members || [];
+        if (!removable.length) {
+          candidatePlaceholder(sp, "群成员", "这个群还没有可供选择的成员记录", "手动填成员标识", field);
+          return;
+        }
+        var removeIncoming = pf ? String(pf.member_ref || "") : "";
+        var removePicker = el("select");
+        removePicker.setAttribute("aria-label", sp.label + "候选");
+        removePicker.appendChild(el("option", { value: "" }, "（请选择要移除的成员）"));
+        removable.forEach(function (it) {
+          var role = (it.role === "owner") ? "群主"
+                   : (it.role === "admin") ? "管理员" : "成员";
+          var name = String(it.name || "（无昵称）");
+          var removeOption = el("option", { value: it.ref });
+          removeOption.textContent = name + "　（" + role + "，发言 "
+            + Number(it.messages || 0) + " 次）";
+          removePicker.appendChild(removeOption);
+        });
+        removePicker.value = removeIncoming;
+
+        var removeManual = el("input", { type: "text" });
+        removeManual.setAttribute("aria-label", sp.label + "手动填写");
+        removeManual.setAttribute("placeholder", "可粘贴从原始记录复制的成员 openid");
+        // 手动输入是正式入口，不隐藏。下拉只负责帮助识别人和填入标识。
+        removeManual.hidden = false;
+        removeManual.value = removeIncoming;
+        var removeToggle = el("button", { class: "btn btn-sm", type: "button" }, "收起手动填写");
+        removeToggle.addEventListener("click", function () {
+          removeManual.hidden = !removeManual.hidden;
+          removeToggle.textContent = removeManual.hidden ? "手动填成员标识" : "收起手动填写";
+          if (!removeManual.hidden) removeManual.value = removePicker.value;
+          updateStrictConfirmHint();
+        });
+        removePicker.addEventListener("change", function () {
+          removeManual.value = removePicker.value;
+          updateStrictConfirmHint();
+        });
+        removeManual.addEventListener("input", updateStrictConfirmHint);
+        var removeBox = el("div", { class: "chain" });
+        removeBox.appendChild(removePicker);
+        var removeAct = el("div", { class: "chainrow" });
+        removeAct.appendChild(removeToggle);
+        removeBox.appendChild(removeAct);
+        removeBox.appendChild(removeManual);
+        inputs[sp.name] = removeManual;
+        field.appendChild(removeBox);
+        field.appendChild(el("div", { class: "muted chainempty" },
+          "下拉候选来自本群最近发言成员。也可以在群内 @ 目标成员后，"
+          + "到「原始记录」复制该成员标识，再粘贴到下面。实际操作使用成员 openid。"));
         return;
       }
 
@@ -8470,6 +8541,44 @@
       inputs[sp.name] = ctl;
       field.appendChild(ctl);
     });
+
+    if (op.confirm_mode === "target") {
+      var confirmField = el("div", { class: "ui-field ui-field-wide" });
+      var confirmHeading = el("div", { class: "hint op-field-label ui-field-label" });
+      confirmHeading.appendChild(el("span", null, "严格确认"));
+      confirmHeading.appendChild(helpTip(
+        "必须完整输入页面显示的确认短语，后端会按当前群和成员重新核对。",
+        "查看严格确认说明"));
+      confirmField.appendChild(confirmHeading);
+      strictConfirmHint = el("div", { class: "muted chainempty" });
+      confirmField.appendChild(strictConfirmHint);
+      strictConfirmInput = el("input", { type: "text" });
+      strictConfirmInput.setAttribute("aria-label", "严格确认短语");
+      strictConfirmInput.setAttribute("autocomplete", "off");
+      strictConfirmInput.placeholder = "完整输入上方确认短语";
+      confirmField.appendChild(strictConfirmInput);
+      form.appendChild(confirmField);
+    }
+
+    function expectedStrictConfirm() {
+      return "确认移除群成员：" + String(actionContext.group_ref || "") + "：" +
+        String(inputs.member_ref ? inputs.member_ref.value || "" : "").trim();
+    }
+    function updateStrictConfirmHint() {
+      if (!strictConfirmHint) return;
+      var member = String(inputs.member_ref ? inputs.member_ref.value || "" : "").trim();
+      if (!member) {
+        strictConfirmHint.textContent = "请先选择成员，页面会显示需要输入的确认短语。";
+        return;
+      }
+      var hit = (page.removable_members || []).filter(function (it) {
+        return it && String(it.ref || "") === member;
+      })[0];
+      var readable = hit ? String(hit.name || "（无昵称）") : "手动填写的成员";
+      strictConfirmHint.textContent = "即将移除「" + readable + "」。请完整输入：" +
+        expectedStrictConfirm();
+    }
+    updateStrictConfirmHint();
 
     // 从「原始记录」页的「引用回复」按钮带过来的预填（见 quoteReplyBtn）。
     var applied = null;
@@ -8501,7 +8610,7 @@
     out.hidden = true;
     var actionLabels = {
       send_message: "发送消息", send_markdown: "发送 Markdown", recall_message: "撤回消息",
-      mute_member: "应用禁言设置", mute_state: "查询禁言", group_profile: "查询群状态"
+      mute_member: "应用禁言设置", remove_member: "移除群成员", mute_state: "查询禁言", group_profile: "查询群状态"
     };
     var runLabel = Object.prototype.hasOwnProperty.call(actionLabels, op.op_id) ? actionLabels[op.op_id] : "执行操作";
     var runBtn = el("button", {
@@ -8517,6 +8626,15 @@
       if (runBtn.disabled || !opsContextCurrent(actionContext)) return;
       var params = {};
       Object.keys(inputs).forEach(function (k) { params[k] = inputs[k].value; });
+      if (op.confirm_mode === "target") {
+        var expected = expectedStrictConfirm();
+        if (!strictConfirmInput || String(strictConfirmInput.value || "").trim() !== expected) {
+          out.hidden = false;
+          out.replaceChildren(el("div", { class: "opresult bad" },
+            "❌ 严格确认未通过，请完整输入：" + expected));
+          return;
+        }
+      }
       // 高风险操作两步确认（⚠️ 后端也校验同一个值 —— 这里只是少误点）
       if (op.need_confirm && !armed(runBtn, "确认" + runLabel + "？再点一次", runLabel)) return;
       runBtn.disabled = true;
@@ -8525,7 +8643,8 @@
       try {
         var res = await call("apiPost", "ops/run", {
           op_id: op.op_id, group_ref: actionContext.group_ref,
-          params: params, confirm: "yes"
+          params: params, confirm: "yes",
+          confirm_text: strictConfirmInput ? String(strictConfirmInput.value || "").trim() : ""
         });
         if (!opsContextCurrent(actionContext)) return;
         paintOpResult(out, res, op.op_id);
@@ -8534,7 +8653,19 @@
           ["text", "quote_ref", "mention_ref", "reply_to"].forEach(function (key) {
             if (inputs[key]) inputs[key].value = "";
           });
-          sendPickerControls.forEach(function (picker) { picker.value = ""; });
+          sendPickerControls.forEach(function (picker) {
+            if (picker && picker.multiple) {
+              Array.prototype.forEach.call(picker.options, function (option) {
+                option.selected = false;
+              });
+            } else if (picker) {
+              picker.value = "";
+            }
+          });
+        } else if (op.op_id === "remove_member" && res.ok && res.data && res.data.ok) {
+          if (inputs.member_ref) inputs.member_ref.value = "";
+          if (strictConfirmInput) strictConfirmInput.value = "";
+          updateStrictConfirmHint();
         } else if (isMessageSend && res.ok && res.data && res.data.ok === false) {
           out.appendChild(el("div", { class: "hint" },
             "发送失败，正文、引用和凭据已保留。"));
@@ -8704,6 +8835,7 @@
       if (data.platform_hint) lines.push("怎么办：" + esc(data.platform_hint));
     }
     if (data.mode) lines.push("方式：" + esc(data.mode));
+    if (data.mention_count) lines.push("提及成员：" + esc(data.mention_count) + " 人");
     if (data.chars !== undefined) lines.push("长度：" + esc(data.chars) + " 字");
     // ★ 「本次到底带没带引用」——**成功时也要显示**（2026-10-05 用户第三次反馈）。
     //   在此之前 note 只在失败分支里出现过（那一支显示的是 hint），

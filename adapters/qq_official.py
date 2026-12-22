@@ -13,7 +13,8 @@
 * **撤回与禁言没有被 AstrBot 核心封装**，必须自建 ``botpy.http.Route`` 直打 HTTP。
 * **平台给的是不透明 openid**，永远不等于真实群号 —— 因此本模块里
   不存在任何"把群号当数字比较"的逻辑。
-* **踢人 / 群成员列表 / 合并转发**在官方平台无公开接口，一律能力门控关闭。
+* **群成员列表**仍受平台接入范围限制。移除成员使用官方批量接口，但是否能调用由
+  机器人管理员权限和平台白名单决定。
 
 **所有方法都不抛异常**：失败返回结构化的 ``ActionResult``。
 """
@@ -62,6 +63,7 @@ from core.ports import (
     CAP_GROUP_INFO,
     CAP_JOIN_REVIEW,
     CAP_MUTE,
+    CAP_REMOVE_MEMBER,
     CAP_RECALL,
     CAP_SEND_GROUP,
     JOIN_OP_APPROVE,
@@ -100,6 +102,7 @@ CAPABILITIES: dict[str, bool] = {
     CAP_SEND_GROUP: True,
     CAP_RECALL: True,
     CAP_MUTE: True,
+    CAP_REMOVE_MEMBER: True,
     CAP_GROUP_INFO: True,
     #: ★ v0.67.0：入群申请「可拉可批」。**前提是机器人是该群管理员** ——
     #: 这个前提不能在这里判（没接口能查自己的角色），所以能力标 True，
@@ -111,6 +114,9 @@ CAPABILITIES: dict[str, bool] = {
 _ERROR_CODE_MAP: dict[int, str] = {
     40062003: CODE_PERMISSION_DENIED,
     11253: CODE_PERMISSION_DENIED,
+    40103011: CODE_PERMISSION_DENIED,
+    40103012: CODE_PERMISSION_DENIED,
+    50105002: CODE_PERMISSION_DENIED,
     40064004: CODE_EXPIRED,
     # -- 发送消息（2026-10-05 按官方错误码表补，逐个对照 `bot.qq.com` 的
     #    「发送群聊消息」接口文档；原先这些码全落到笼统的 ``failed``，
@@ -391,6 +397,7 @@ class QQOfficialPlatform:
         quote_ref: str = "",
         reply_to: str | None = None,
         trace: dict[str, Any] | None = None,
+        has_user_mentions: bool = False,
     ) -> ActionResult:
         """以 **Markdown**（``msg_type=2``）发送，可附**内嵌键盘**按钮。
 
@@ -412,7 +419,7 @@ class QQOfficialPlatform:
         1. markdown + 按钮 + 被动凭据（被动凭据仅在调用方给了 ``reply_to`` 时才有）；
         2. 丢了被动凭据、仍保 markdown 与按钮；
         3. 丢了按钮、仍保 markdown；
-        4. 降级为**纯文本**（``msg_type=0``）—— ⚠️ 但**含图片时不做这一步**（见下）；
+        4. 降级为**纯文本**（``msg_type=0``）—— ⚠️ 含图片或成员 @ 时不做这一步；
         5. 每次退化都在 ``detail`` 里写明「上一步为什么被拒」+ 平台原始 code 与原话。
 
         ⚠️ **含图片的 markdown 不降级为纯文本**：纯文本会把 ``![图片 #..px..](url)``
@@ -440,9 +447,12 @@ class QQOfficialPlatform:
 
         #: 尝试计划：**先保内容、再保按钮、最后保被动凭据**，逐步退化。
         #: 每退一步都在最终 ``detail`` 里写明「上一步为什么被拒」——绝不静默。
-        #: ⚠️ 含图片时**不含**"降级为纯文本"那一步（那会把图片语法原文发到群里）。
+        #: ⚠️ 含图片或成员 @ 时不包含纯文本步骤，避免图片语法或 @ 标签被原样发出。
         has_image = bool(iter_images(content))
-        plan = _degrade_plan(keyboard=keyboard, reply_to=reply_to, has_image=has_image)
+        plan = _degrade_plan(
+            keyboard=keyboard, reply_to=reply_to, has_image=has_image,
+            has_user_mentions=has_user_mentions,
+        )
         notes: list[str] = []
         last: ActionResult | None = None
         for index, step in enumerate(plan):
@@ -464,6 +474,8 @@ class QQOfficialPlatform:
                 "（本条含图片，**未**降级为纯文本 —— 那会把 `![图片 #..px..](url)` "
                 "当字面量发到群里。请检查图片地址是否仍可访问。）"
             )
+        if has_user_mentions:
+            notes.append("（本条含成员 @，未降级为纯文本，以免 @ 标签变成普通文字。）")
         return ActionResult(
             step="send_group", ok=False, code=last.code,
             detail="".join(notes) + f"所有发送方式都被平台拒绝：{last.detail or last.code}",
@@ -725,6 +737,42 @@ class QQOfficialPlatform:
         # 成功时也带上**这次到底做了什么** —— 人工操作时"禁言"与"更新到期时间"
         # 是两件不同的事，只说"成功"会让人不知道生效的是哪个语义。
         return ActionResult(step="mute", ok=True, code=CODE_OK, detail=note)
+
+    async def remove_member(self, group_ref: str, member_ref: str) -> ActionResult:
+        """移除一个群成员。
+
+        QQ 接口名称是 ``batch_remove_members``，这里始终只提交一个成员。
+        单人提交是操作台的安全约束，避免把平台的批量能力暴露成误删入口。
+        """
+        if not self.supports(CAP_REMOVE_MEMBER):
+            return ActionResult.failure(
+                "remove_member", CODE_NOT_SUPPORTED, "当前平台不支持移除群成员"
+            )
+        member = str(member_ref or "").strip()
+        group = str(group_ref or "").strip()
+        if not group or not member:
+            return ActionResult.failure("remove_member", CODE_FAILED, "群或成员标识为空")
+        route = self._route(
+            "POST",
+            "/v2/groups/{group_openid}/batch_remove_members",
+            group_openid=group,
+        )
+        if route is None:
+            return ActionResult.failure("remove_member", CODE_NOT_SUPPORTED, "botpy 不可用")
+        action, payload = await self._call_raw(
+            "remove_member", self._bot.api._http.request, route,
+            json={"member_openids": [member]},
+        )
+        if not action.ok:
+            return action
+        status = str(payload.get("remove_members_result") or "").strip().lower()
+        if status != "success":
+            return ActionResult.failure(
+                "remove_member", CODE_FAILED,
+                (f"平台返回移除结果：{status}" if status
+                 else "平台未返回明确的移除结果，无法确认成员是否已移除"),
+            )
+        return ActionResult.success("remove_member", "已向 QQ 平台提交移除请求")
 
     # -- 入群申请（人工审批）------------------------------------------------
 
@@ -1189,7 +1237,8 @@ def _tags_field(value: Any) -> tuple[str, ...]:
 
 
 def _degrade_plan(
-    *, keyboard: dict[str, Any], reply_to: str | None, has_image: bool = False
+    *, keyboard: dict[str, Any], reply_to: str | None, has_image: bool = False,
+    has_user_mentions: bool = False,
 ) -> list[dict[str, Any]]:
     """排出「Markdown 发送」的尝试顺序（从最完整形态到最简形态）。
 
@@ -1202,8 +1251,8 @@ def _degrade_plan(
 
     最后一步通常是**纯文本**（``msg_type=0``）—— 它是"至少把内容发出去"的兜底。
 
-    ⚠️ 但 ``has_image=True`` 时**不含纯文本兜底**：把 ``![图片 #..px..](url)``
-    当字面量发到群里是**发垃圾**，不是降级。这种情况应当**如实失败**。
+    ``has_image=True`` 或 ``has_user_mentions=True`` 时不含纯文本兜底。
+    图片语法或 @ 标签作为字面量发到群里会改变用户原本要求的内容。
 
     连续重复的形态会被去掉（例如既无按钮又无被动凭据时）。
     """
@@ -1217,7 +1266,7 @@ def _degrade_plan(
         plan.append({"mode": "markdown", "keyboard": {}, "reply_to": passive})
         if passive:
             plan.append({"mode": "markdown", "keyboard": {}, "reply_to": ""})
-    if not has_image:
+    if not has_image and not has_user_mentions:
         plan.append({"mode": "text", "keyboard": {}, "reply_to": ""})
 
     deduped: list[dict[str, Any]] = []

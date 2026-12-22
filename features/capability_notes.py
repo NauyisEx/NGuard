@@ -110,12 +110,8 @@ _MESSAGE_CAPABILITIES: tuple[dict[str, str], ...] = (
 #: 「平台给不到」的东西，连同原因。依据 docs/PLATFORM-CAPABILITY.md 记录的能力边界。
 _UNAVAILABLE_CAPABILITIES: tuple[dict[str, str], ...] = (
     {
-        "name": "踢出群成员",
-        "reason": "未实现：本插件没有接入移出成员的能力；QQ 开放平台是否提供公开的移出成员接口待核实（现有文档未记载，故不写成平台事实）。",
-    },
-    {
         "name": "群成员列表",
-        "reason": "官方接口仍在「内邀接入中」，未对普通机器人开放，无法枚举成员（docs/PLATFORM-CAPABILITY.md §9.4）。",
+        "reason": "官方接口仍受平台接入范围限制，未对普通机器人开放时无法枚举成员。",
     },
     {
         "name": "合并转发消息",

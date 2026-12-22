@@ -62,7 +62,11 @@ from features.webui_ops_platform import (
     result,
 )
 from features.webui_ops_quote import resolve_quote_handle
-from features.webui_ops_mention import build_at_tag, check_mention_ref, prepend_tag
+from features.webui_ops_mention import (
+    build_at_tag,
+    parse_mention_refs,
+    prepend_tag,
+)
 from infra.media import DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT, read_image_size
 
 _log = get_logger()
@@ -231,17 +235,25 @@ async def do_send_markdown(services: Mapping[str, Any], op_id: str, group: str,
         return bad
 
     #: 「＠某人」：标签拼在 **Markdown 正文最前面**（平台没有独立的"提及"字段，
-    #: 文档明确 markdown 消息也支持 @）。理由与 `do_send` 里那处完全一致：
+    #: 文档明确 markdown 消息也支持 @）。这里允许多个成员，输入值可按行或逗号分隔。
     #: 必须在 `params_of` 的 ``clean_text`` 之后拼（否则标签会被一起截掉），
-    #: 且要对着**本群成员名录**校验（@ 到错的 openid，平台**不报错**）。
+    #: 只校验 openid 形态，不要求本地名录已经见过该成员。用户可以从原始记录取得
+    #: 成员标识，平台最终决定该标识能否在当前群渲染成真实 @。
     mention_tag = ""
+    mention_refs: tuple[str, ...] = ()
     mention_ref_raw = str(v.get("mention_ref") or "").strip()
     if mention_ref_raw:
-        why = await check_mention_ref(services, group_ref=group, member_ref=mention_ref_raw)
+        mention_refs, why = parse_mention_refs(mention_ref_raw)
         if why:
             return result(op_id, ok=False, code=CODE_FAILED, detail=why,
                           extra={"mode": "未发送", "mention": False})
-        mention_tag = build_at_tag(mention_ref_raw)
+        if not mention_refs:
+            return result(
+                op_id, ok=False, code=CODE_FAILED,
+                detail="没有识别到成员标识。请填写一个或多个群成员 openid。",
+                extra={"mode": "未发送", "mention": False},
+            )
+        mention_tag = " ".join(build_at_tag(ref) for ref in mention_refs)
         text, why = prepend_tag(text, mention_tag, is_markdown=True)
         if why:
             #: 装不下 ⇒ **拒绝发送**。Markdown 尤其不能砍：会把图片语法切成半截，
@@ -260,9 +272,10 @@ async def do_send_markdown(services: Mapping[str, Any], op_id: str, group: str,
         "passive": bool(reply_to),
         #: 「到底 @ 了没有」必须可自证。
         "mention": bool(mention_tag),
+        "mention_count": len(mention_refs),
         "mode": ("被动回复" if reply_to else "主动发送")
                 + (" + 引用" if quote_ref else "")
-                + (" + ＠某人" if mention_tag else ""),
+                + (f" + ＠{len(mention_refs)}人" if mention_refs else ""),
     }
 
     if not reply_to:
@@ -284,6 +297,7 @@ async def do_send_markdown(services: Mapping[str, Any], op_id: str, group: str,
     action = await sender(
         group, text,
         buttons=buttons_body, quote_ref=quote_ref, reply_to=reply_to, trace=trace,
+        has_user_mentions=bool(mention_refs),
     )
     extra.update(trace)
     _log.info(

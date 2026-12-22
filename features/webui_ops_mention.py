@@ -1,40 +1,36 @@
 """操作台「＠某人」：候选成员 + **出站 @ 标签的唯一构造处**。
 
-## 平台事实（2026-10-10 查证，官方《文本交互》文档原文）
+## 平台事实（依据 QQ 开放平台《文本交互》文档）
 
-* **群聊支持 @ 某人**：标签**写在消息正文里**（纯文本的 ``content``、
-  或 markdown 的 ``markdown.content``）—— 发送接口**没有**独立的"提及"字段。
+* **群聊 @ 指定成员仅支持 Markdown 消息**：标签写在
+  ``markdown.content`` 中，使用 ``member_openid``。发送接口没有独立的"提及"字段。
 * 官方给的格式：``<qqbot-at-user id="" />``；旧的 ``<@userid>`` 官方标注
   **即将弃用**。⇒ 只用新格式，且**不同时发两种**（否则会重复 @）。
-* **@ 全体成员在群聊不可用**（仅文字子频道）—— 所以这里**只做单人**，
-  不给"全体"，免得给一个平台必然拒绝的按钮。
+* @ 全体成员使用另一种标签，并受群管理员权限和每日发送次数限制。本操作不提供该入口。
 
 ## 为什么需要它（用户 2026-10-10 反馈）
 
 *「当前 bot 没有办法艾特群内的人发送消息……至少要在控制台可用」*
 
-查证后有一个要点：插件里 **@ 的"收"很完整、"发"一处都没有** ——
-``core/ports.py`` 的发送接口只有 ``quote_ref``，全片没有出站 @。
-所以这是**缺能力**，不是"入口没找到"（我一开始就是这么误判的）。
+这项功能最初缺少出站 @ 能力。当前模块负责构造并校验操作台发出的成员 @ 标签。
 
-## 两个必须印在用户看得见的地方的限制
+## 面板行为
 
-1. **只能 @「见过的」成员**：平台没有"列全量群成员"的开放接口
-   （``features/webui_ops_unavailable.py`` 有记录），候选只能来自
-   ``group_members`` 名录 —— 也就是**发过言的人**。
-   ⇒ 候选列表 ≠ 群成员列表，这句话必须出现在面板的 hint 里。
-2. **@ 全体成员群聊不可用**（文档原文）。
+1. 下拉列表根据 NGuard 记录的群成员生成，只展示机器人已经见过的成员。
+   手动填写成员 openid 不要求它已经出现在本地名录中。
+2. @ 标签占用 Markdown 正文字数，最终消息仍受正文长度限制。
 
 ## 为什么用 ``clean_ref`` 而不是 ``clean_message_id``
 
-被 @ 的值是 ``member_openid``（32 位十六进制），与 ``group_members.sender_ref``
-**是同一个值**（本轮已核对）。它进请求体正文，窄白名单即可；
+被 @ 的值是 ``member_openid``，与 ``group_members.sender_ref``
+**是同一个值**。它进入请求体正文，窄白名单即可；
 ``clean_message_id`` 认的是 ``ROBOT1.0_…``（含 ``-``）—— 两者是不同的东西。
 "合并成一个通用标识校验"在本项目已经是多次事故的成因，不许再来一次。
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping
 
 from core.log import get_logger
@@ -50,11 +46,35 @@ TAG_TEMPLATE = '<qqbot-at-user id="{}" />'
 MAX_CANDIDATES = 100
 
 
+def parse_mention_refs(value: Any) -> tuple[tuple[str, ...], str]:
+    """解析多个成员标识，支持一行一个、逗号、中文逗号、分号和空白分隔。
+
+    这里只校验标识形态，不要求成员已经出现在本地名录中。用户可能从原始记录
+    取得一个尚未进入名录的成员标识，QQ 平台是否属于当前群由平台最终判断。
+    """
+    raw = str(value or "").strip()
+    if not raw:
+        return (), ""
+    tokens = [item for item in re.split(r"[\s,，;；]+", raw) if item]
+    out: list[str] = []
+    invalid: list[str] = []
+    for token in tokens:
+        ref = clean_ref(token)
+        if not ref:
+            invalid.append(token[:64])
+            continue
+        if ref not in out:
+            out.append(ref)
+    if invalid:
+        return (), "成员标识格式不合法：" + "、".join(invalid[:3])
+    return tuple(out), ""
+
+
 def build_at_tag(member_ref: str) -> str:
     """把成员 openid 变成出站 @ 标签；**空/非法 ⇒ 空串**（不加任何东西）。
 
     返回空串而不是抛异常：调用方拿到空串就知道"这次没有 @"，
-    与"填了但填错"由 :func:`check_mention_ref` 分开负责（两种情形话术不同）。
+    输入值由 :func:`parse_mention_refs` 预先校验格式。
     """
     ref = clean_ref(member_ref)
     return TAG_TEMPLATE.format(ref) if ref else ""
@@ -65,9 +85,8 @@ async def mentionable_members(
 ) -> list[dict[str, Any]]:
     """操作台「＠某人」的候选：本群**见过的**成员（最近活跃优先）。
 
-    与「引用哪条消息」的候选同一套路（``webui_ops_view`` 把它们一起送进面板）：
-    **让用户在本来就在的页面里点一下即可**，不必手抄 32 位 openid
-    （项目教训：手抄长串不可读字符 = 做不到；"再提供一个入口" ≠ 解决问题）。
+    候选只用于让用户识别并选择本地已有成员。它不会限制手动输入，
+    也不代表当前群的完整成员列表。
     """
     group = str(group_ref or "").strip()
     if not group:
@@ -95,45 +114,6 @@ async def mentionable_members(
             "messages": int(r.get("messages") or 0),
         })
     return out
-
-
-async def check_mention_ref(
-    services: Mapping[str, Any], *, group_ref: str, member_ref: str
-) -> str:
-    """校验要 @ 的人；通过返回空串，否则返回**能照着做**的错误说明。
-
-    为什么要对着名录校验：平台侧 @ 一个不存在/写错的 openid **不会报错**，
-    只会把标签当普通文字发出去（甚至原样显示）—— 那就是一次
-    "看起来发了、其实没 @ 上"的静默失效。宁可在这里明确拒掉。
-
-    ★ ★ 为什么必须**定向查**、不能拿候选列表来判（2026-10-10 质量门神查出来的）：
-    候选列表是"送给面板下拉用的"，有 :data:`MAX_CANDIDATES` 上限（100 条）；
-    而生产群的名录有 413 人 ⇒ 若拿候选判，"排在 100 名之后"的 **313 人（76%）**
-    会被拒，**而拒绝语还会说"不在本群见过的成员里"—— 那是谎报**，
-    会把用户引到完全错的方向（本项目最忌的形态）。
-    ⇒ 用 ``query=ref`` 走一次**全表**定向查询（``storage_members._member_where``
-    对 ``sender_ref`` 做 ``LIKE``），命中才算"名录里确实有这个人"。
-    """
-    ref = clean_ref(member_ref)
-    if not ref:
-        return ("要 @ 的人不合法（应是 32 位十六进制成员标识）。"
-                "请在右侧下拉里挑一个人；也可以到「群成员」页复制他的成员标识。")
-    registry = service_of(services, "members")
-    if registry is None:
-        return "群成员名录未装配（插件可能未启用对应功能），无法校验要 @ 的人。"
-    try:
-        rows = await registry.members(group_ref=str(group_ref or ""), limit=20,
-                                      offset=0, query=ref)
-    except Exception as exc:  # noqa: BLE001
-        _log.warning("[N-Guard] 校验要 @ 的成员失败：%s", type(exc).__name__)
-        return "读取群成员名录失败，暂时无法校验要 @ 的人（请稍后重试）。"
-    #: ``query`` 同时命中昵称与标识，所以要**认准 sender_ref 完全相等**。
-    if any(str(r.get("sender_ref") or "").strip() == ref for r in rows or ()):
-        return ""
-    return ("这个成员标识不在本群**见过的成员**里。"
-            "⚠️ 平台没有「列全量群成员」的接口，能 @ 的人只能是本插件见过的人"
-            "（在本群发过言的）—— 请到「群成员」页确认他在名录里，"
-            "或直接在下拉里挑一个。")
 
 
 def prepend_tag(text: str, tag: str, *, is_markdown: bool = False) -> tuple[str, str]:
@@ -170,7 +150,7 @@ __all__ = [
     "MAX_CANDIDATES",
     "TAG_TEMPLATE",
     "build_at_tag",
-    "check_mention_ref",
     "mentionable_members",
+    "parse_mention_refs",
     "prepend_tag",
 ]

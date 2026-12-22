@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from core.models import CODE_FAILED, CODE_OK, CODE_PERMISSION_DENIED
+from core.models import CODE_FAILED, CODE_NOT_SUPPORTED, CODE_OK, CODE_PERMISSION_DENIED
 from core.group_profile import (
     clean_owner_ref,
     clean_profile_count,
@@ -39,10 +39,6 @@ from features.webui_ops_platform import (
     result,
 )
 from features.webui_ops_quote import resolve_quote_handle
-#: ⚠️ 这里**只**需要校验函数：本动作已经**不再拼 @ 标签**了（纯文本通道不渲染，
-#: 见下方「拒发闸」的说明）。``build_at_tag`` / ``prepend_tag`` 只在
-#: ``webui_ops_markdown`` 里用（那条通道才渲染 @）。
-from features.webui_ops_mention import check_mention_ref
 from features.moderation_common import mark_recalled
 from features.webui_ops_markdown import do_send_markdown
 
@@ -146,48 +142,11 @@ async def do_send(services: Mapping[str, Any], op_id: str, group: str,
                 extra={"mode": "未发送", "quote_ref": bool(quote_ref)},
             )
 
-    #: ⚠️⚠️ **这个动作已经不再对外提供「＠某人」**（2026-10-10 用户拍板，v0.57.0 起）。
-    #:
-    #: 原因是一条**实测结论**（新格式与旧格式都在测试群验过，用户目视确认）：
-    #: **纯文本通道（``msg_type=0``）平台不解析 @ 标签** ——
-    #: ``<qqbot-at-user id="…" />`` 与旧的 ``<@openid>`` 都只会显示成**一段字面代码**；
-    #: 同样的标签放进 **Markdown**（``msg_type=2``）才渲染成 @气泡。
-    #: 官方《文本交互》写着"支持文本消息"，但真机不是（又一次"文档 ≠ 真机"）。
-    #:
-    #: 所以「以机器人身份发消息」里那格**已被删掉**（`webui_ops_catalog.py`）：
-    #: 留一个永远用不了、填了还会让群里多出一段代码的入口，比没有入口更糟。
-    #: **要 @ 人请用「以机器人身份发 Markdown 消息」**（那一格有下拉，且实测能渲染）。
-    #:
-    #: 下面这段**不是**"照抄正确做法"的备用实现，而是一道**拒发闸**。
-    #: 参数已不在目录里 ⇒ ``params_of`` 只搬运**已声明**的参数 ⇒ 正常路径走不到它；
-    #: 但两种现实必须挡住：
-    #:   (a) 旧前端还在浏览器缓存里、仍然渲染那格并把它提交上来；
-    #:   (b) 将来有人把参数加回目录，却不知道"纯文本不渲染"这个事实。
-    #: 这两种情况都必须**当场拒发并指路**，而不是把标签拼进纯文本发出去 ——
-    #: 那正是用户看到的"群里一段代码"（2026-10-10，``msg_type=0`` 不解析 @ 标签）。
-    #:
-    #: ★ 两段的**顺序**是有意的，别调换：
-    #:   先 ``check_mention_ref``（对着**本群名录**定向查全表）→ 再以"通道不支持"为由拒。
-    #:   这样「名录外 / 形态非法」与「通道不支持」是两个**互不掩盖**的原因；
-    #:   e2e ⑨ 正是靠这一点证明"校验确实放行了排在下拉 100 名之外的人"
-    #:   （若校验没放行，拒绝语会变成"不在见过的成员里" —— 那是**谎报**）。
     mention_ref_raw = str(v.get("mention_ref") or "").strip()
-    mention_tag = ""
     if mention_ref_raw:
-        why = await check_mention_ref(services, group_ref=group, member_ref=mention_ref_raw)
-        if why:
-            return result(op_id, ok=False, code=CODE_FAILED, detail=why,
-                          extra={"mode": "未发送", "quote_ref": bool(quote_ref)})
-        #: ★ 校验过了，但**这条通道发不出 @** ⇒ 如实拒发（绝不放一段没效果的代码进群）。
         return result(
             op_id, ok=False, code=CODE_FAILED,
-            detail="**纯文本通道不会把 @ 标签渲染成 @气泡** ——"
-                   "平台只在 Markdown（``msg_type=2``）里解析 @ 标签，"
-                   "纯文本（``msg_type=0``）发出去只会是**一段字面代码**"
-                   "（新旧两种标签形态都在测试群真机验过：同样只显示成代码）。\n"
-                   "这个人本身是**能 @ 的**；要 @ 人请改用"
-                   "「**以机器人身份发 Markdown 消息**」里的「＠某人」那一格"
-                   "（那条通道实测能渲染出 @气泡）。",
+            detail="纯文本消息不支持提及成员。请改用「发送 Markdown 消息」中的「提及成员」字段。",
             extra={"mode": "未发送", "mention": False, "mention_refused": True},
         )
 
@@ -200,11 +159,8 @@ async def do_send(services: Mapping[str, Any], op_id: str, group: str,
         "chars": len(text),
         "quote_ref": bool(quote_ref),
         "passive": bool(reply_to),
-        #: 「到底 @ 了没有」必须可自证（本项目：别把这类信息只挂在失败路径上）。
-        "mention": bool(mention_tag),
         "mode": ("被动回复" if reply_to else "主动发送")
                 + (" + 引用" if quote_ref else "")
-                + (" + ＠某人" if mention_tag else ""),
     }
 
     if reply_to:
@@ -380,6 +336,38 @@ async def do_mute(services: Mapping[str, Any], op_id: str, group: str,
         # 否则事后看日志会以为"禁言了 0 分钟"什么都没做。
         "mode": "解除禁言" if seconds == 0 else f"禁言 {minutes} 分钟",
     })
+
+
+# ---------------------------------------------------------------------------
+# 移除群成员
+# ---------------------------------------------------------------------------
+
+
+async def do_remove_member(services: Mapping[str, Any], op_id: str, group: str,
+                           v: Mapping[str, Any]) -> dict[str, Any]:
+    """移除一个群成员。
+
+    严格确认在 ``webui_ops_view.run_op`` 的后端调度层完成。这里仍再次清洗
+    成员标识，避免未来其他调用方绕过操作台时把未清洗值送到端口。
+    """
+    port, error = await port_or_error(services, op_id, group_ref=group)
+    if error is not None:
+        return error
+
+    member = clean_ref(v.get("member_ref"))
+    if not member:
+        return result(
+            op_id, ok=False, code=CODE_FAILED,
+            detail="成员标识非法（只能是平台下发的成员 openid）",
+        )
+    remover = getattr(port, "remove_member", None)
+    if not callable(remover):
+        return result(
+            op_id, ok=False, code=CODE_NOT_SUPPORTED,
+            detail="当前平台适配器没有接入移除群成员接口",
+        )
+    action = await remover(group, member)
+    return from_action(op_id, action, extra={AUDIT_TARGET_KEY: member})
 
 
 # ---------------------------------------------------------------------------
@@ -573,6 +561,7 @@ DISPATCH: dict[str, Any] = {
     "send_markdown": do_send_markdown,
     "recall_message": do_recall,
     "mute_member": do_mute,
+    "remove_member": do_remove_member,
     "group_profile": lambda services, op_id, group, v: query_profile(services, group),
     #: ⚠️ 「重新送审一段文字」已下线（并入「测试」页，2026-10-16）。
     #: 这里**保留键、换成拒发闸** —— 旧前端/将来加回目录时会被明确拒发并指路，
@@ -583,7 +572,7 @@ DISPATCH: dict[str, Any] = {
 
 
 __all__ = [
-    "DISPATCH", "do_mute", "do_recall", "do_recheck", "do_send",
+    "DISPATCH", "do_mute", "do_remove_member", "do_recall", "do_recheck", "do_send",
     "do_send_markdown", "refuse_recheck",
     "proactive_allowed", "query_mute_state", "query_profile", "recv_hint",
 ]

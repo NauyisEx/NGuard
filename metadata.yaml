@@ -10,7 +10,7 @@ tags:
   - 内容审核
   - 本地规则
   - N-Guard
-version: v0.80.3
+version: v0.80.4
 author: Nauyis
 repo: "https://github.com/NauyisEx/NGuard"
 support_platforms:

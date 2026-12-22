@@ -6,7 +6,7 @@
 >   我现在缺一个直接的Web管理面板，方便我直接操控机器人进行支持的所有操作。」
 
 背景：这些能力**早就实现并接通平台了**（``core/ports.PlatformPort`` 的
-``send_group`` / ``recall`` / ``mute`` / ``group_profile``，``CAPABILITIES`` 全为 True），
+``send_group`` / ``recall`` / ``mute`` / ``remove_member`` / ``group_profile``，``CAPABILITIES`` 全为 True），
 但触发它们只有两条路 —— **群内命令**与**自动处置**。面板上 12 个页签
 全是"配置 + 查看"，**0 个操作入口**。本模块补的就是那一层。
 
@@ -152,6 +152,9 @@ async def build_ops_page(
         # ⚠️ 它**只是名录里见过的成员**（平台没有"列全量群成员"的接口）——
         # 这条边界写在参数 hint 与 limits 里，不许让用户以为这是全群名单。
         body["mentionable"] = await mentionable_members(services, group_ref=target)
+        # 移除群成员复用同一份已见成员名录。前端用独立字段，避免把「@ 人」
+        # 的候选含义误读成全量群成员列表。
+        body["removable_members"] = list(body["mentionable"])
     return body
 
 
@@ -204,6 +207,7 @@ async def run_op(
     group_ref: Any = "",
     params: Mapping[str, Any] | None = None,
     confirm: Any = "",
+    confirm_text: Any = "",
 ) -> dict[str, Any]:
     """执行一个操作。**永不抛异常**（面板接口不该 500）。"""
     raw_op_id = str(op_id or "")
@@ -233,9 +237,13 @@ async def run_op(
                     "skipped" if code == CODE_SKIPPED else "failed"
                 )
                 try:
+                    target = str(out.get(AUDIT_TARGET_KEY) or "").strip()
+                    audit_details: dict[str, Any] = {"ok": bool(out.get("ok"))}
+                    if target:
+                        audit_details["target_ref"] = target[:128]
                     await finalizer(
                         audit_id, status=status, result_code=code,
-                        details={"ok": bool(out.get("ok"))},
+                        details=audit_details,
                     )
                 except Exception as exc:
                     _log.warning("[N-Guard] 操作台审计结果失败（%s）", type(exc).__name__)
@@ -261,7 +269,7 @@ async def run_op(
             op.op_id,
         )
 
-    guard = _confirm_guard(op, confirm)
+    guard = _confirm_guard(op, confirm, confirm_text=confirm_text, group=group, values=values)
     if guard is not None:
         return await finish(guard, op.op_id)
 
@@ -269,7 +277,23 @@ async def run_op(
     return await finish(out, op.op_id)
 
 
-def _confirm_guard(op: Operation, confirm: Any) -> dict[str, Any] | None:
+def _remove_confirmation_phrase(group: str, member: str) -> str:
+    """生成移除操作的精确确认短语。
+
+    短语包含群标识和成员标识，防止用户切换群或成员后沿用旧确认文本。
+    这段规则同时由前端展示提示，后端仍以这里的结果为唯一判定依据。
+    """
+    return f"确认移除群成员：{group}：{member}"
+
+
+def _confirm_guard(
+    op: Operation,
+    confirm: Any,
+    *,
+    confirm_text: Any = "",
+    group: str = "",
+    values: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
     """高风险操作的二次确认 —— **后端校验**，不只靠前端。
 
     前端也做两步按钮，但那是**体验**；这里是**防线**。
@@ -281,15 +305,27 @@ def _confirm_guard(op: Operation, confirm: Any) -> dict[str, Any] | None:
     """
     if not op.need_confirm:
         return None
-    if str(confirm or "").strip().lower() == CONFIRM_YES:
-        return None
-    # 结果码用 ``skipped``（"没执行"）而不是 ``disabled``（"被关掉了"）——
-    # 后者会让人以为要去设置里开什么东西，而这里只是"还没确认"。
-    return result(
-        op.op_id, ok=False, code=CODE_SKIPPED,
-        detail=f"「{op.title}」是群内公开、不可撤销的操作，需要在页面上再确认一次",
-        extra={"need_confirm": True, "risk": op.risk},
-    )
+    if str(confirm or "").strip().lower() != CONFIRM_YES:
+        return result(
+            op.op_id, ok=False, code=CODE_SKIPPED,
+            detail=f"「{op.title}」是群内公开、不可撤销的操作，需要在页面上再确认一次",
+            extra={"need_confirm": True, "risk": op.risk},
+        )
+    if op.confirm_mode == "target":
+        member = clean_ref((values or {}).get("member_ref"))
+        expected = _remove_confirmation_phrase(group, member)
+        if not member or str(confirm_text or "").strip() != expected:
+            return result(
+                op.op_id, ok=False, code=CODE_SKIPPED,
+                detail=("严格确认未通过。请先选择成员，然后在确认框中完整输入："
+                        f"{expected}"),
+                extra={
+                    "need_confirm": True, "risk": op.risk,
+                    "confirm_mode": op.confirm_mode,
+                    "confirm_expected": expected,
+                },
+            )
+    return None
 
 
 async def _execute(
@@ -320,6 +356,7 @@ async def run_batch(
     group_refs: Any = (),
     params: Mapping[str, Any] | None = None,
     confirm: Any = "",
+    confirm_text: Any = "",
 ) -> dict[str, Any]:
     """对多个群执行同一个操作，**逐个群如实回报**。
 
@@ -366,7 +403,8 @@ async def run_batch(
         if index:
             await asyncio.sleep(BATCH_INTERVAL_SECONDS)
         out = await run_op(
-            services, op_id=op.op_id, group_ref=ref, params=params, confirm=confirm
+            services, op_id=op.op_id, group_ref=ref, params=params,
+            confirm=confirm, confirm_text=confirm_text,
         )
         out.pop("op_id", None)
         results.append(out)

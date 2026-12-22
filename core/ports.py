@@ -68,6 +68,7 @@ class MailAttachment:
 CAP_SEND_GROUP = "send_group"
 CAP_RECALL = "recall"
 CAP_MUTE = "mute"
+CAP_REMOVE_MEMBER = "remove_member"
 CAP_GROUP_INFO = "group_info"
 #: ★ v0.67.0（用户 2026-10-20 要求）：**入群申请的人工审批**。
 #: 平台侧要求"机器人是该群管理员"，且只给"拉列表 + 同意/拒绝"两个接口 ——
@@ -78,6 +79,7 @@ CAPABILITY_KEYS: tuple[str, ...] = (
     CAP_SEND_GROUP,
     CAP_RECALL,
     CAP_MUTE,
+    CAP_REMOVE_MEMBER,
     CAP_GROUP_INFO,
     CAP_JOIN_REVIEW,
 )
@@ -169,6 +171,10 @@ class PlatformPort(Protocol):
 
     async def mute(self, group_ref: str, member_ref: str, seconds: int) -> ActionResult:
         """禁言群成员。``seconds <= 0`` 表示解除禁言。"""
+        ...
+
+    async def remove_member(self, group_ref: str, member_ref: str) -> ActionResult:
+        """移除一个群成员。调用方必须在执行前完成严格确认。"""
         ...
 
     async def join_requests(

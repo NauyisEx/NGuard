@@ -73,6 +73,7 @@ def build_ops_handlers(services: Mapping[str, Any]) -> dict[str, Any]:
         if params is not None and not isinstance(params, Mapping):
             return json_err("params 必须是对象", 400)
         confirm = str(data.get("confirm") or "")
+        confirm_text = str(data.get("confirm_text") or "")
 
         # 给了 group_refs 就是批量 —— 用**同一个** run_op 逐个执行，
         # 保证批量与单发的校验/确认/审计完全一致。
@@ -81,13 +82,13 @@ def build_ops_handlers(services: Mapping[str, Any]) -> dict[str, Any]:
             if batch is not None:
                 out = await run_batch(
                     services, op_id=op_id, group_refs=batch,
-                    params=params, confirm=confirm,
+                    params=params, confirm=confirm, confirm_text=confirm_text,
                 )
             else:
                 out = await run_op(
                     services, op_id=op_id,
                     group_ref=str(data.get("group_ref") or ""),
-                    params=params, confirm=confirm,
+                    params=params, confirm=confirm, confirm_text=confirm_text,
                 )
         except Exception as exc:
             # run_op/run_batch 自己已经兜住异常了；真漏到这里也只是环境问题

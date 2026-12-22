@@ -138,6 +138,8 @@ class Operation:
     notes: tuple[str, ...] = ()
     #: 是否支持对该群之外执行（批量）。批量会受平台频控，见 view 里的节流。
     batchable: bool = True
+    #: 确认方式。``target`` 要求用户输入由后端根据目标生成的精确短语。
+    confirm_mode: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -151,6 +153,7 @@ class Operation:
             #: 前端据此决定"常驻"还是"收进折叠菜单"。
             "notes": list(self.notes),
             "batchable": self.batchable,
+            "confirm_mode": self.confirm_mode,
         }
 
 
@@ -223,14 +226,12 @@ OPERATIONS: tuple[Operation, ...] = (
                     hint="粘贴 Markdown 原文。图片使用 ![说明](https://…/a.png)。"
                          "按钮放在一个 buttons 围栏块中，每行「文案 | /指令」或「文案 | https://链接」，"
                          "按钮文字最多 10 字。"),
-            OpParam("mention_ref", "提及成员", KIND_TEXT,
-                    #: ⚠️ 这里**必须用宽松校验器**：严格校验放到动作层做。
-                    #: 用 ``CLEAN_ID_REF`` 的话，用户在 ``params_of`` 里就被清成空串
-                    #: ⇒ 动作层只剩"空"这一个事实 ⇒ **填错了却当成"没填"、
-                    #: 消息照发而 @ 没上**（静默失效）。``reply_to`` 当年就是这么栽的：
-                    #: 「严格校验放在 do_send，因为只有那里能说清填错了哪个格子」。
-                    clean=CLEAN_USER_TOKEN, required=False,
-                    hint="在正文开头提及一名成员。候选来自本群发言记录，可手动填写完整成员标识。"),
+            OpParam("mention_ref", "提及成员（可多选）", KIND_TEXT,
+                    #: 多个 openid 可能超过单个令牌长度。保留为文本，由动作层逐个校验。
+                    clean=CLEAN_TEXT, required=False,
+                    hint="可在正文开头提及多名成员。下拉候选来自本群发言记录，也可手动填写成员 openid，"
+                         "多个标识请一行一个或用逗号分隔。",
+                    ),
             OpParam("reply_to", "被动回复凭据", KIND_TEXT,
                     clean=CLEAN_USER_TOKEN, required=False,
                     hint="填写 5 分钟内的 ROBOT1.0_… 消息 ID，可留空。"),
@@ -246,7 +247,8 @@ OPERATIONS: tuple[Operation, ...] = (
             "Markdown 与纯文本 content 字段互斥。图片内嵌在 Markdown 中，插件会补充真实尺寸，取图失败时拒绝发送。",
             "平台拒绝 Markdown 时，无图片消息可降级为纯文本。平台拒绝按钮时可去掉按钮发送正文。执行结果会显示降级原因。含图片时保留失败结果。",
             "图片地址需要在发送时公网可达。带时效凭据的 CDN 链接过期后会失效，长期使用应配置稳定图源。",
-            "提及成员会加在正文开头并占用字数。候选来自本群发言记录，当前插件支持单人成员提及。",
+            "提及成员会加在正文开头并占用字数，受 Markdown 正文字数上限约束。下拉候选来自本群发言记录，"
+            "手动填写不要求成员已经出现在本地名录中。",
             "主动发送需群内允许。频控同文字消息，被动回复凭据有效期为 5 分钟。字数上限及发送权限以平台返回为准。",
         ),
     ),
@@ -296,6 +298,36 @@ OPERATIONS: tuple[Operation, ...] = (
             "平台权限决定操作是否成功，群主、管理员与机器人自身受平台保护。失败时显示原始原因。",
             "已在禁言中的成员使用 update 更新时长，新禁言使用 add，解除使用 del。无法查询当前状态时使用 add 提交。",
             "输入时长会按平台上限约束。解除禁言也会改变成员状态，因此需要确认。",
+        ),
+    ),
+    Operation(
+        op_id="remove_member",
+        group=GROUP_MODERATE,
+        title="移除群成员",
+        summary="将一个成员移出所选群。",
+        risk=RISK_HIGH,
+        need_confirm=True,
+        batchable=False,
+        confirm_mode="target",
+        params=(
+            OpParam(
+                "member_ref", "成员", KIND_TEXT, clean=CLEAN_ID_REF,
+                hint="从下拉列表选择本群已记录的成员。列表来自机器人见过的发言成员，"
+                     "显示昵称、角色和发言次数。也可以从「原始记录」复制通过 @ 获取到的成员标识后手动粘贴。",
+            ),
+        ),
+        limits=(
+            "这是不可逆的群管理操作，执行后成员会被移出群。",
+            "一次只能移除一个成员，必须输入页面显示的精确确认短语。",
+            "需要机器人拥有群管理员权限，并且 QQ 应用已获得该接口的使用资格。",
+        ),
+        notes=(
+            "候选列表不是 QQ 全量群成员名册。未被机器人见过的成员不会出现在下拉中，"
+            "但可以在群内 @ 目标成员后，从「原始记录」复制成员标识并手动填写。",
+            "QQ 开放平台接口本身是批量接口，操作台刻意只提交一个成员，"
+            "避免把多成员误删能力暴露给控制台。",
+            "平台可能要求机器人是群管理员，且应用处于接口白名单或内邀范围。"
+            "平台拒绝时会原样显示结果码和原因。",
         ),
     ),
     Operation(
