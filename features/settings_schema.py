@@ -259,6 +259,12 @@ def _theme_of(dotted: str, adv_group: str) -> str:
     return ADV_THEME.get(adv_group, "runtime")
 
 
+#: 整个主题都已搬到其他页面、并由该页面单独读取完整字段的主题。
+#: 只有这里登记的主题才能被主题级移除；普通主题里单个字段搬到别处时，
+#: 必须只剔除那个字段，不能让同主题的其他设置一起消失（v0.81.4 修复）。
+WHOLE_THEME_ELSEWHERE: frozenset[str] = frozenset({"notify"})
+
+
 def build_settings_page(settings: Any) -> dict[str, Any]:
     """构造设置页的数据：按主题分组 + 每组的基础项与高级项。
 
@@ -294,6 +300,15 @@ def build_settings_page(settings: Any) -> dict[str, Any]:
         if is_group_scoped(dotted):
             continue
         theme = _theme_of(dotted, adv_group)
+        target = ELSEWHERE_KEYS.get(dotted)
+        whole_theme_moved = theme in WHOLE_THEME_ELSEWHERE
+        if target:
+            elsewhere.setdefault(target, []).append(dotted)
+            if whole_theme_moved:
+                elsewhere_themes.add(theme)
+        # 稀疏迁移只隐藏这个字段；同主题其余设置继续留在设置页。
+        if target and not whole_theme_moved:
+            continue
         bucket = themes.setdefault(
             theme, {"id": theme, "label": theme, "note": THEME_NOTES.get(theme, ""),
                     "basic": [], "advanced": []}
@@ -348,11 +363,6 @@ def build_settings_page(settings: Any) -> dict[str, Any]:
             "multi": dotted in MULTI_CHOICE_KEYS,
         }
         (bucket["advanced"] if "." in dotted else bucket["basic"]).append(field)
-        # 该键被搬到了别的标签页 → 记一笔人话指引（键仍在 bucket 里，好让那页取到）。
-        target = ELSEWHERE_KEYS.get(dotted)
-        if target:
-            elsewhere.setdefault(target, []).append(dotted)
-            elsewhere_themes.add(theme)
 
     ordered = [
         {"id": tid, "label": label, "note": THEME_NOTES.get(tid, ""),
