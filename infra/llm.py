@@ -290,6 +290,37 @@ class AstrBotLlm:
         llm_outage.note_attempt(self._last_failure_class, settings)
         return "", last_reason
 
+    async def chat_once_ex(
+        self,
+        *,
+        system_prompt: str,
+        prompt: str,
+        timeout: float,
+        provider_id: str = "",
+        image_urls: Sequence[str] = (),
+        fallbacks: Sequence[str] = (),
+    ) -> tuple[str, str]:
+        """只调用一次，不经过断网重试或降级链（中转站兜底专用）。
+
+        它仍复用 AstrBot provider 的解析与异常分类，但把"是否继续尝试"
+        完整交给调用它的中转站调度器，避免一次兜底再放大成多轮请求。
+        """
+        del fallbacks
+        chosen = str(provider_id or self._provider_id_getter() or "").strip()
+        if not chosen:
+            return "", REASON_NOT_CONFIGURED
+        provider = self._resolve(chosen)
+        if provider is None:
+            return "", REASON_NOT_CONFIGURED
+        kwargs: dict[str, Any] = {
+            "prompt": prompt,
+            "system_prompt": system_prompt,
+        }
+        images = [url for url in (image_urls or ()) if isinstance(url, str) and url]
+        if images:
+            kwargs["image_urls"] = images
+        return await self._once_ex(provider, kwargs, timeout)
+
     async def _once_ex(
         self, provider: Any, kwargs: dict[str, Any], timeout: float
     ) -> tuple[str, str]:

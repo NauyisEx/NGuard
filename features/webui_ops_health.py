@@ -57,6 +57,7 @@ def _breaker_of(services: Mapping[str, Any]) -> Any:
 def model_health(services: Mapping[str, Any], *, group_ref: str = "") -> dict[str, Any]:
     """组装「模型健康」区块。**永不抛异常** —— 它只是只读展示。"""
     body: dict[str, Any] = {
+        "mode": "astrbot",
         "notice": NOTICE,
         "available": False,
         "enabled": False,
@@ -76,6 +77,28 @@ def model_health(services: Mapping[str, Any], *, group_ref: str = "") -> dict[st
         "reason_labels": dict(REASON_LABELS),
     }
 
+    runtime = services.get("relay")
+    if runtime is not None and callable(getattr(runtime, "enabled", None)) and runtime.enabled():
+        snapshot = getattr(runtime, "snapshot", None)
+        routes = list(getattr(snapshot, "routes", ()) or ())
+        body.update(
+            {
+                "mode": "relay",
+                "available": True,
+                "enabled": True,
+                "message": (
+                    "当前由低价中转站池接管模型审核。AstrBot 模型的熔断、降级链和并发池暂不参与调用；"
+                    "请到「模型调用管理」查看线路状态、冷却与恢复。"
+                ),
+                "relay_summary": {
+                    "routes": len(routes),
+                    "enabled": sum(1 for route in routes if route.enabled),
+                },
+                "models": [],
+            }
+        )
+        return body
+
     llm = service_of(services, "llm")
     if llm is None:
         body["message"] = "模型端口未装配（插件没启动完成）。"
@@ -84,6 +107,14 @@ def model_health(services: Mapping[str, Any], *, group_ref: str = "") -> dict[st
     body["chain"] = _chains(services, group_ref)
     body["pool"] = _pool_of(llm)
 
+    runtime = services.get("relay")
+    if runtime is not None and callable(getattr(runtime, "enabled", None)) and runtime.enabled():
+        return {
+            "ok": False,
+            "code": "not_supported",
+            "detail": "当前由中转站模式接管，请到「模型调用管理」恢复对应线路。",
+            "recovered": None,
+        }
     breaker = _breaker_of(services)
     if breaker is None:
         # 老装配 / 单模型实现：如实说"没有降级链"，而不是假装健康。

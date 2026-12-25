@@ -121,6 +121,13 @@
     "description": "语义判定开关。这是主力通道；关闭后不再调用大模型，只剩词表、自定义正则、图片黑名单三条本地通道。",
     "group": "判定模型"
   },
+  "llm_relay_enabled": {
+    "type": "bool",
+    "default": false,
+    "description": "是否由独立的中转站池接管大模型审核。默认关闭，保留原有的 AstrBot 模型、顺序降级与并发池。",
+    "hint": "本项在「模型调用管理」页面统一配置。切换只影响之后开始的审核，已经开始的审核使用开始时的模式。",
+    "group": "判定模型"
+  },
   "judge_provider_id": {
     "type": "string",
     "default": "",
@@ -419,6 +426,15 @@
     "obvious_hint": true,
     "description": "专业参数。默认值已按推荐配置调好，一般无需修改——大部分可以在这里改；按群配置的项（如「连带撤回条数上限」）要在「群与绑定」的群配置里改，少数保护阈值固定在代码里。",
     "items": {
+      "relay_total_timeout_seconds": {
+        "type": "float",
+        "default": 30.0,
+        "min": 5.0,
+        "recommend_max": 120.0,
+        "group": "语义判定",
+        "description": "中转站模式下，单次审核从开始等待模型到得出有效结论的最长总时间（秒）。",
+        "hint": "在「模型调用管理」页面设置。它是外层硬截止时间，包含普通线路、并行候补和兜底模型；到点仍无有效结论就按未判定处理。"
+      },
       "join_request_enable": {
         "type": "bool",
         "default": true,

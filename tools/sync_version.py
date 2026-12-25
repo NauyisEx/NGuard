@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 VERSION_FIELD = re.compile(r"(?m)^version:\s*[\"']?v?(\d+\.\d+\.\d+)[\"']?\s*$")
 README_VERSION = re.compile(r"(?m)^(当前发行版本为 \*\*)v\d+\.\d+\.\d+(\*\*，支持 AstrBot)")
 SCRIPT_CACHE_KEY = re.compile(r'(?m)(<script src="\./app\.js\?v=)\d+\.\d+\.\d+(">)')
+RELAY_SCRIPT_CACHE_KEY = re.compile(r'(?m)(<script src="\./relay\.js\?v=)\d+\.\d+\.\d+(">)')
 CHANGELOG_HEADING = re.compile(r"(?m)^## v(\d+\.\d+\.\d+)(?:\s|$)")
 
 
@@ -76,6 +77,13 @@ def main() -> int:
         lambda match: f"{match.group(1)}{version}{match.group(2)}",
         "pages/console/index.html",
     )
+    if RELAY_SCRIPT_CACHE_KEY.search(expected_html):
+        expected_html = replace_once(
+            expected_html,
+            RELAY_SCRIPT_CACHE_KEY,
+            lambda match: f"{match.group(1)}{version}{match.group(2)}",
+            "pages/console/index.html",
+        )
     changes = []
     if expected_readme != readme:
         changes.append(readme_path)

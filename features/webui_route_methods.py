@@ -42,6 +42,8 @@ GET_ROUTES: frozenset[str] = frozenset(
         "raw/groups",
         "raw/detail",
         "raw/export",
+        # —— 模型调用管理页面（只读快照与统计）——
+        "relay/page",
         # —— 模型告警收件人：四层回落状态（只读）——
         "notify/judge_alert",
         # —— OCR 引擎状态（只读；安装/卸载在 POST）——
@@ -105,6 +107,14 @@ POST_ROUTES: frozenset[str] = frozenset(
         "cache/clear",
         "images/add",
         "images/remove",
+        # —— 模型调用管理：模式、线路、测试与恢复（写）——
+        "relay/policy_save",
+        "relay/route_save",
+        "relay/route_enable",
+        "relay/route_delete",
+        "relay/models",
+        "relay/test",
+        "relay/recover",
         # —— 模型告警：发送测试告警（写）——
         "notify/judge_test",
         # —— 数据清理：执行（破坏性）——

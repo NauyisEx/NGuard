@@ -48,6 +48,7 @@ _log = get_logger()
 from features.purge_targets import CONFIRM_WORD, SCOPES, TARGETS, _ORDER  # noqa: F401
 
 DEFAULT_ADMIN_AUDIT_RETENTION_DAYS = 180
+DEFAULT_RELAY_METRIC_RETENTION_DAYS = 7
 
 def _service(services: Mapping[str, Any], name: str) -> Any:
     return services.get(name)
@@ -110,6 +111,30 @@ def _admin_audit_retention_cutoff(services: Mapping[str, Any]) -> tuple[float, i
         except Exception:
             days = DEFAULT_ADMIN_AUDIT_RETENTION_DAYS
     return time.time() - float(days) * 86400.0, days
+
+
+def _relay_metric_retention_cutoff() -> tuple[float, int]:
+    days = DEFAULT_RELAY_METRIC_RETENTION_DAYS
+    return time.time() - days * 86400.0, days
+
+
+async def _relay_metric_counts(
+    services: Mapping[str, Any],
+) -> dict[str, Any]:
+    runtime = _service(services, "relay")
+    if runtime is None:
+        return {"total": None, "older": None}
+    try:
+        await runtime.ensure_initialized()
+        cutoff, _days = _relay_metric_retention_cutoff()
+        total = await runtime.store.count_metrics()
+        older = await runtime.store.count_metrics(cutoff)
+        return {
+            "total": _count_or_none(total),
+            "older": _count_or_none(older),
+        }
+    except Exception:
+        return {"total": None, "older": None}
 
 
 def _cache_counts(services: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
@@ -223,8 +248,15 @@ async def _counts(services: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
                 audit_older = None
     out["admin_audit"] = {"total": audit_total, "older": audit_older}
 
+    out["relay_metrics"] = await _relay_metric_counts(services)
+
     for target in out:
-        out[target]["retention_days"] = admin_audit_days if target == "admin_audit" else days
+        if target == "admin_audit":
+            out[target]["retention_days"] = admin_audit_days
+        elif target == "relay_metrics":
+            out[target]["retention_days"] = DEFAULT_RELAY_METRIC_RETENTION_DAYS
+        else:
+            out[target]["retention_days"] = days
     return out
 
 
@@ -310,6 +342,8 @@ async def build_purge_page(
         groups = await _group_options(services)
         details_ready = True
 
+    counts["relay_metrics"] = await _relay_metric_counts(services)
+
     items: list[dict[str, Any]] = []
     for target in _ORDER:
         meta = TARGETS[target]
@@ -323,7 +357,11 @@ async def build_purge_page(
                 "desc": meta["desc"],
                 "total": row.get("total"),
                 "older": row.get("older"),
-                "retention_days": admin_audit_days if target == "admin_audit" else days,
+                "retention_days": (
+                    admin_audit_days if target == "admin_audit"
+                    else DEFAULT_RELAY_METRIC_RETENTION_DAYS if target == "relay_metrics"
+                    else days
+                ),
                 "dry_run": row.get("dry_run"),
                 #: 该类别支持哪些范围 —— **读显式声明**，不从 ``where`` 推断
                 #: （2026-10-09：缓存落盘后 where 一改，三个口径全跟着漂）。
@@ -447,6 +485,16 @@ async def _target_count(services: Mapping[str, Any], target: str) -> int | None:
         try:
             result = stats()
             return _count_or_none(result.get("entries")) if isinstance(result, Mapping) else None
+        except Exception:
+            return None
+
+    if target == "relay_metrics":
+        runtime = _service(services, "relay")
+        if runtime is None:
+            return None
+        try:
+            await runtime.ensure_initialized()
+            return _count_or_none(await runtime.store.count_metrics())
         except Exception:
             return None
 
@@ -584,6 +632,35 @@ async def run_purge(
             "ok": True, "removed": removed, "before": before_count,
             "after": after_count,
             "target": target, "scope": scope, "group_ref": group_ref,
+        }
+
+    if target == "relay_metrics":
+        runtime = _service(services, "relay")
+        if runtime is None:
+            return {
+                "ok": False, "removed": None, "target": target, "scope": scope,
+                "error": "模型调用管理服务未装配",
+            }
+        try:
+            await runtime.ensure_initialized()
+            if scope == "all":
+                removed = await runtime.clear_metrics()
+            else:
+                cutoff, _days = _relay_metric_retention_cutoff()
+                removed = await runtime.purge_metrics(cutoff)
+        except Exception as exc:
+            return {
+                "ok": False, "removed": None, "target": target, "scope": scope,
+                "error": f"清除失败：{type(exc).__name__}",
+            }
+        after_count = await _target_count(services, target)
+        await _record_purge_audit(
+            services, target=target, scope=scope, removed=int(removed),
+            before_count=before_count, after_count=after_count,
+        )
+        return {
+            "ok": True, "removed": int(removed), "before": before_count,
+            "after": after_count, "target": target, "scope": scope,
         }
 
     # ---- 数据库 -----------------------------------------------------------

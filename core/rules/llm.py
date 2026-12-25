@@ -158,9 +158,35 @@ class LlmRule(BaseRule):
         _t0 = time.monotonic()
         reason = ""
         used_provider = ""
+        verdict_options = {
+            "severity_min": _int_setting(settings, keys.ADV_JUDGE_SEVERITY_MIN, 0),
+            "severity_max": _int_setting(settings, keys.ADV_JUDGE_SEVERITY_MAX, 10),
+            "category_len": _int_setting(settings, keys.ADV_JUDGE_CATEGORY_LEN, 64),
+            "reason_len": _int_setting(settings, keys.ADV_JUDGE_REASON_LEN, 256),
+            "context_count": len(history),
+        }
+
+        def _reply_is_valid(text: str) -> bool:
+            if not isinstance(text, str) or not text.strip():
+                return False
+            return normalize_verdict(extract_json_obj(text), **verdict_options) is not None
+
         try:
+            # 中转站调度器需要先确认回复能形成有效审核结论，才会停止候补。
+            # 旧端口仍走 chat_ex，行为不变。
+            validated = getattr(llm, "chat_ex_validated", None)
             chat_ex = getattr(llm, "chat_ex", None)
-            if callable(chat_ex):
+            if callable(validated):
+                reply, reason, used_provider = await validated(
+                    system_prompt=system_prompt,
+                    prompt=prompt,
+                    timeout=timeout,
+                    provider_id=chosen_provider,
+                    image_urls=vision_images,
+                    fallbacks=fallbacks,
+                    validator=_reply_is_valid,
+                )
+            elif callable(chat_ex):
                 reply, reason, used_provider = await chat_ex(
                     system_prompt=system_prompt,
                     prompt=prompt,
@@ -213,16 +239,7 @@ class LlmRule(BaseRule):
             _note_call(ctx, call, enabled=trace_on)
             return undecided(self.name, detail)
 
-        verdict = normalize_verdict(
-            extract_json_obj(reply),
-            severity_min=_int_setting(settings, keys.ADV_JUDGE_SEVERITY_MIN, 0),
-            severity_max=_int_setting(settings, keys.ADV_JUDGE_SEVERITY_MAX, 10),
-            category_len=_int_setting(settings, keys.ADV_JUDGE_CATEGORY_LEN, 64),
-            reason_len=_int_setting(settings, keys.ADV_JUDGE_REASON_LEN, 256),
-            # 上下文编号的合法范围就是本次实际送进提示词的历史条数 ——
-            # 两者必须同源，否则模型填的 #N 会与撤回目标错位。
-            context_count=len(history),
-        )
+        verdict = normalize_verdict(extract_json_obj(reply), **verdict_options)
         if verdict is None:
             # 模型输出非法：只记录、不处置（由流水线统一处理 UNDECIDED）。
             call.update(parsed_ok=False)

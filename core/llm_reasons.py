@@ -50,6 +50,7 @@ REASON_NOT_CONFIGURED = "not_configured"  #: 没配模型，或按 id 取不到 
 REASON_RATE_LIMITED = "rate_limited"    #: 并发/频率超限（429 / 1302）—— 不重试，改换候选 + 组冷却
 REASON_CONTENT_FILTER = "content_filter"  #: 提示词被平台内容过滤拒绝（400 / 1301）—— 重试无用
 REASON_BUSY = "busy"                    #: 并发池没空槽 —— **不是失败**（见下）
+REASON_INVALID_OUTPUT = "invalid_output"  #: 拿到了回复，但无法解析成审核结论
 
 # -- 2026-10-17 新增：断网闸门 ------------------------------------------------
 #
@@ -98,7 +99,7 @@ FAILURE_REASONS = frozenset(
 #:   会把链上**每个**候选都记成"连续失败 → 停用 300 秒"并逐封发信 ——
 #:   真恢复时所有模型都在熔断里，等于把断网放大成"全部模型都坏了"。
 TRIP_REASONS = frozenset(
-    FAILURE_REASONS - {REASON_CONTENT_FILTER, REASON_NETWORK_DOWN}
+    FAILURE_REASONS - {REASON_CONTENT_FILTER, REASON_NETWORK_DOWN, REASON_INVALID_OUTPUT}
 )
 
 #: 归因文案 —— **唯一来源**。日志 / 面板 / 告警邮件共用一处，
@@ -113,6 +114,7 @@ REASON_LABELS: dict[str, str] = {
     REASON_CONTENT_FILTER: "判定提示词被平台内容过滤拒绝",
     REASON_BUSY: "并发额度已满（没排上队）",
     REASON_NETWORK_DOWN: "本机网络不可用（已暂停调用）",
+    REASON_INVALID_OUTPUT: "回复无法解析为有效审核结论",
     "disabled": "已暂停使用（跳过）",
 }
 
@@ -148,6 +150,7 @@ REASON_NEXT_STEPS: dict[str, str] = {
         "请修改判定提示词（换掉触发过滤的指代写法），或换一个不做此类过滤的模型；"
         "注意这是**提示词被拒**，不是模型不健康。"
     ),
+    REASON_INVALID_OUTPUT: "中转站返回了内容，但无法解析成审核结论；已尝试其他线路，请检查模型兼容性或返回格式。",
     REASON_BUSY: (
         "并发额度已满，为避免拖住判定热路径而**直接放弃本次**（不计失败）。"
         "可调大「模型并发额度」/「并发等待上限」，或增加候选模型。"
@@ -244,6 +247,7 @@ __all__ = [
     "REASON_LABELS",
     "REASON_NEXT_STEPS",
     "REASON_NETWORK_DOWN",
+    "REASON_INVALID_OUTPUT",
     "REASON_NOT_CONFIGURED",
     "REASON_OK",
     "REASON_RATE_LIMITED",

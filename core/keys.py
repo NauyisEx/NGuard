@@ -109,6 +109,7 @@ REVIEW_CARD = "review_card"
 # 想拦某个域名，把域名写进关键词表即可。
 
 LLM_ENABLE = "llm_enable"
+LLM_RELAY_ENABLED = "llm_relay_enabled"
 """语义判定开关。"""
 
 JUDGE_PROVIDER_ID = "judge_provider_id"
@@ -499,6 +500,7 @@ ADV_RULES_REGEX_PATTERNS = "advanced.rules_regex_patterns"
 # ---------------------------------------------------------------------------
 
 ADV_JUDGE_TIMEOUT_SECONDS = "advanced.judge_timeout_seconds"
+ADV_RELAY_TOTAL_TIMEOUT_SECONDS = "advanced.relay_total_timeout_seconds"
 ADV_JUDGE_SEVERITY_MIN = "advanced.judge_severity_min"
 ADV_JUDGE_SEVERITY_MAX = "advanced.judge_severity_max"
 ADV_JUDGE_CATEGORY_LEN = "advanced.judge_category_len"

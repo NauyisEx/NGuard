@@ -307,6 +307,7 @@ def register_routes(context: Any, services: Mapping[str, Any]) -> int:
     # ⚠️ 这是面板上**唯一**会真的批人进群的地方 —— 幂等靠库里的 claim，不靠前端。
     from features.webui_join_routes import build_join_handlers
     from features.webui_admin_audit_routes import build_admin_audit_handlers
+    from features.webui_relay import build_relay_handlers
 
     # ⚠️ 这些模块路由组**一律**经 ``_add_module_routes``：方法从显式登记表取，
     # 未登记就拒绝注册并打 ERROR。**不许**再写
@@ -321,6 +322,7 @@ def register_routes(context: Any, services: Mapping[str, Any]) -> int:
         build_ops_handlers,
         build_join_handlers,
         build_admin_audit_handlers,
+        build_relay_handlers,
     ):
         route_services = (
             page_services

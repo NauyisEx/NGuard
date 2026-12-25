@@ -245,6 +245,20 @@ def judge_chain_budget(settings: Any, candidates: int = 1) -> float:
     )
 
 
+def relay_total_timeout(settings: Any) -> float | None:
+    """中转站模式的总预算。未启用时返回 None，保持旧预算推导不变。"""
+    if settings is None:
+        return None
+    try:
+        if not settings.get_bool(keys.LLM_RELAY_ENABLED, False):
+            return None
+        value = float(settings.get_float(
+            keys.ADV_RELAY_TOTAL_TIMEOUT_SECONDS, 30.0))
+    except Exception:
+        return None
+    return max(5.0, min(120.0, value))
+
+
 def judge_rule_budget(settings: Any, *, floor: float,
                       candidates: int = 1) -> float:
     """``JudgeStage`` 里**单条规则**的兜底超时。
@@ -258,6 +272,9 @@ def judge_rule_budget(settings: Any, *, floor: float,
     （外层 29 秒掐断 6 个候选的链）。调用方见
     ``core.stages_builtin.JudgeStage._timeout_for``。
     """
+    relay_budget = relay_total_timeout(settings)
+    if relay_budget is not None:
+        return max(float(floor), relay_budget + MARGIN_SECONDS)
     return max(
         float(floor),
         judge_chain_budget(settings, candidates) + MARGIN_SECONDS,
@@ -469,6 +486,7 @@ __all__ = [
     "judge_candidates",
     "judge_chain_budget",
     "judge_rule_budget",
+    "relay_total_timeout",
     "judge_timeout",
     "mail_timeout",
     "planned_actions",

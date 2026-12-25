@@ -6718,8 +6718,10 @@
 
       var cnt = "现有 " + fmtCount(it.total);
       var olderCount = purgeInteger(it.older);
-      var targetRetention = it.target === "admin_audit" && purgeInteger(it.retention_days) !== null
-        ? "（审计保留期 " + purgeInteger(it.retention_days) + " 天）" : "";
+      var retentionLabel = it.target === "admin_audit" ? "审计保留期"
+        : (it.target === "relay_metrics" ? "统计保留期" : "");
+      var targetRetention = retentionLabel && purgeInteger(it.retention_days) !== null
+        ? "（" + retentionLabel + " " + purgeInteger(it.retention_days) + " 天）" : "";
       if (olderCount !== null) cnt += "　|　保留期外 " + olderCount + " 条" + targetRetention;
       else if (shouldLoadDetails) cnt += "　|　保留期外统计中";
       var countNode = el("div", { class: "dcount" }, esc(cnt));
@@ -6813,8 +6815,10 @@
           if (!countNode) return;
           var countText = "现有 " + fmtCount(item.total);
           var olderCount = purgeInteger(item.older);
-          var targetRetention = item.target === "admin_audit" && purgeInteger(item.retention_days) !== null
-            ? "（审计保留期 " + purgeInteger(item.retention_days) + " 天）" : "";
+          var retentionLabel = item.target === "admin_audit" ? "审计保留期"
+            : (item.target === "relay_metrics" ? "统计保留期" : "");
+          var targetRetention = retentionLabel && purgeInteger(item.retention_days) !== null
+            ? "（" + retentionLabel + " " + purgeInteger(item.retention_days) + " 天）" : "";
           if (olderCount !== null) countText += "　|　保留期外 " + olderCount + " 条" + targetRetention;
           else countText += "　|　保留期外 —";
           countNode.textContent = countText;
@@ -7740,6 +7744,16 @@
     var details = el("details", { class: "model-health-details" });
     var summary = el("summary", { class: "model-health-summary" });
     var rows = Array.isArray(h.models) ? h.models : [];
+    if (h.mode === "relay") {
+      summary.appendChild(el("strong", null, "模型健康"));
+      summary.appendChild(el("span", { class: "tag" }, "当前由中转站池接管"));
+      details.appendChild(summary);
+      var relayBox = el("div", { class: "card model-health-body" });
+      relayBox.appendChild(el("p", { class: "hint fdesc" }, esc(h.message || "当前使用中转站模式。")));
+      relayBox.appendChild(viewButton("前往模型调用管理", "relay"));
+      details.appendChild(relayBox);
+      return details;
+    }
     var disabledCount = rows.filter(function (model) { return model.disabled; }).length;
     summary.appendChild(el("strong", null, "模型健康"));
     summary.appendChild(el("span", { class: "tag" },
@@ -9229,6 +9243,28 @@
     });
   }
 
+  function renderRelay(host) {
+    var page = window.NGuardRelayPage;
+    if (!page || typeof page.render !== "function") {
+      host.replaceChildren(empty("中转站页面资源未加载，请刷新控制台后重试。"));
+      return Promise.resolve();
+    }
+    var generation = navigationGeneration;
+    return page.render(host, {
+      active: function () { return currentRender("relay", generation); },
+      refresh: function () { activate("relay", true); },
+      renderCurrent: function () { return renderRelay(host); },
+      get: function (route, payload) { return call("apiGet", route, payload); },
+      post: function (route, payload) { return call("apiPost", route, payload); },
+      el: el, esc: esc,
+      uiPanel: function (title, help) {
+        return uiPanel(title, help ? helpTip(help, "查看" + title + "说明") : null);
+      },
+      uiField: uiField, empty: empty,
+      fmtTime: fmtTime, confirmDialog: confirmDialog
+    });
+  }
+
   var RENDERERS = {
     overview: renderOverview, groups: renderGroups, violations: renderViolations,
     raw: renderRaw,
@@ -9238,7 +9274,7 @@
     blacklist: renderBlacklist, words: renderWords, images: renderImages,
     commands: renderCommands,
     settings: renderSettings, notify: renderNotify, selftest: renderSelftest,
-    purge: renderPurge, ops: renderOps, evidence: renderEvidence,
+    purge: renderPurge, relay: renderRelay, ops: renderOps, evidence: renderEvidence,
     "admin-audit": renderAdminAudit
   };
   var PAGE_META = {
@@ -9250,6 +9286,8 @@
     violations: ["违规记录", "查看判定结果和处置状态", ""],
     raw: ["原始记录", "查看收到的消息及审核留痕", ""],
     evidence: ["动作证据", "核对撤回、禁言等操作结果", ""],
+    relay: ["模型调用管理", "管理中转线路、动态换站、兜底模型与历史统计",
+      "两种模型调用模式互斥。总时间预算包含普通线路、并行候补和兜底，不会给它们各自再追加一份预算。"],
     "admin-audit": ["使用审计", "汇总群内命令与控制台操作记录",
       "记录按固定时间范围查询，每页最多 50 条。列表不读取或保存命令正文和发送消息内容。"],
     blacklist: ["内容黑名单", "管理文字规则与图片黑名单", ""],

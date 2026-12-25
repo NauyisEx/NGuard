@@ -273,6 +273,18 @@ async def run_maintenance(services: Mapping[str, Any]) -> Mapping[str, int]:
     # 删除审计：维护任务是定时删除的主要入口，但原实现只在“有删除”时打一行
     # 维护日志，且 `purged_violations` 混了 judge_calls。这里按目标分别落审计，
     # 下次再出现“数据被清理”时可以直接看到任务、对象、条数。
+    relay = services.get("relay")
+    if relay is not None:
+        try:
+            await relay.ensure_initialized()
+            cutoff = time.time() - 7 * 86400.0
+            result["purged_relay_metrics"] = int(
+                await relay.clear_metrics(before_ts=cutoff)
+            )
+        except Exception as exc:
+            _log.warning("[N-Guard] 清理过期中转站统计失败：%s", type(exc).__name__)
+            result["purged_relay_metrics"] = -1
+
     store = services.get("store")
     record_audit = getattr(store, "record_deletion_audit", None)
     if callable(record_audit):
@@ -285,6 +297,8 @@ async def run_maintenance(services: Mapping[str, Any]) -> Mapping[str, int]:
              {"retention_days": _store_retention_days(store)}),
             ("group_members", "trimmed_group_members", "max_rows", {}),
             ("dedup_cache", "purged_dedup_cache", "ttl", {}),
+            ("relay_metrics", "purged_relay_metrics", "retention",
+             {"retention_days": 7}),
             ("action_evidence", "purged_action_evidence", "retention",
              {"retention_days": int(evidence_days)}),
             ("admin_audit", "purged_admin_audit", "retention",

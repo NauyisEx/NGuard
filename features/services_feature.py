@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from pathlib import Path
 from typing import Any, Mapping
 
 from core import keys
@@ -25,6 +27,9 @@ from infra.model_breaker import (
 )
 from infra.model_pool import DEFAULT_WAIT_MS, ModelPool
 from infra.notifier import SmtpNotifier
+from infra.relay_router import SwitchableLlm
+from infra.relay_runtime import RelayRuntime
+from infra.relay_store import RelayStore
 from infra.storage import SqliteStore
 
 _log = get_logger()
@@ -33,6 +38,8 @@ DB_FILENAME = "n_guard.db"
 
 SERVICES_CONFIG_KEYS: tuple[str, ...] = (
     keys.JUDGE_PROVIDER_ID,
+    keys.LLM_RELAY_ENABLED,
+    keys.ADV_RELAY_TOTAL_TIMEOUT_SECONDS,
     keys.NOTIFY_EMAIL_ENABLE,
     keys.NOTIFY_EMAIL_TO,
     keys.NOTIFY_SMTP_HOST,
@@ -72,6 +79,7 @@ def provide(ctx: FeatureContext) -> None:
     ctx.provide("clock", lambda _s: SystemClock())
     ctx.provide("store", _build_store)
     ctx.provide("notifier", _build_notifier)
+    ctx.provide("relay", _build_relay)
     ctx.provide("llm", _build_llm)
 
 
@@ -95,7 +103,20 @@ def _build_notifier(services: Mapping[str, Any]) -> SmtpNotifier:
     return SmtpNotifier(services.get("settings"))
 
 
-def _build_llm(services: Mapping[str, Any]) -> ChainLlm:
+def _build_relay(services: Mapping[str, Any]) -> RelayRuntime:
+    settings = services.get("settings")
+    data_dir = services.get("data_dir")
+    if settings is None or data_dir is None:
+        raise KeyError("构造模型调用管理需要 settings 与 data_dir")
+    store = RelayStore(Path(data_dir) / DB_FILENAME)
+    clock = services.get("clock")
+    kwargs: dict[str, Any] = {}
+    if clock is not None and callable(getattr(clock, "now", None)):
+        kwargs["wall_now"] = clock.now
+    return RelayRuntime(store=store, settings=settings, **kwargs)
+
+
+def _build_llm(services: Mapping[str, Any]) -> Any:
     """构造判定模型端口 —— **外面包一层降级链**。
 
     返回类型是 :class:`ChainLlm` 而不是 :class:`AstrBotLlm`。
@@ -248,6 +269,13 @@ def _build_llm(services: Mapping[str, Any]) -> ChainLlm:
     # 刷新回调在 chain 建好之后装 —— 这样 `_refresh` 里引用 `chain` 时
     # 它必然已经存在，不必依赖"调用时它已赋值"这种隐式前提。
     chain.bind_refresh(_refresh)
+    relay = services.get("relay")
+    if relay is not None:
+        async def _astrbot_fallback(**kwargs: Any) -> tuple[str, str]:
+            return await inner.chat_once_ex(**kwargs)
+
+        relay.bind_fallback_caller(_astrbot_fallback)
+        return SwitchableLlm(relay, chain)
     return chain
 
 
@@ -351,10 +379,40 @@ async def _initialize_store(services: Mapping[str, Any]) -> None:
         )
 
 
+async def _initialize_relay(services: Mapping[str, Any]) -> None:
+    relay = services.get("relay")
+    if relay is None:
+        return
+    await relay.ensure_initialized()
+
+
+async def _relay_metrics_loop(services: Mapping[str, Any]) -> None:
+    """每五秒批量落盘中转站统计，卸载时补写并关闭独立连接。"""
+    while True:
+        try:
+            await asyncio.sleep(5.0)
+            relay = services.get("relay")
+            if relay is not None:
+                await relay.flush_metrics()
+        except asyncio.CancelledError:
+            relay = services.get("relay")
+            if relay is not None:
+                try:
+                    await relay.flush_metrics()
+                    await relay.store.close()
+                except Exception:
+                    pass
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[N-Guard] 中转站统计落盘失败（下次继续）：%s", type(exc).__name__)
+
+
 def install(ctx: FeatureContext) -> None:
     ctx.declare_keys(*SERVICES_CONFIG_KEYS)
     ctx.on_startup("store", _initialize_store)
     ctx.on_startup("plugin_settings", _load_plugin_settings)
+    ctx.on_startup("relay", _initialize_relay)
+    ctx.on_background("relay_metrics", lambda: _relay_metrics_loop(ctx.services))
 
 
 SERVICES_FEATURE = FeatureSpec(

@@ -136,6 +136,16 @@ TARGETS: Mapping[str, Mapping[str, Any]] = {
                 "⚠️ **删掉不可恢复** —— 平台不提供按消息 id 反查的接口，"
                 "这是「当时到底发了什么」的唯一记录。",
     },
+    "relay_metrics": {
+        "label": "中转站模型统计",
+        "where": "数据库",
+        "risk": "低",
+        "scopes": ("all", "older"),
+        "confirm_all": True,
+        "backend": "db",
+        "desc": "模型调用管理的分钟级性能统计（成功率、延迟区间、额外候补与兜底次数）。"
+                "不包含消息正文、提示词、模型回复或 API 密钥。清掉后线路需要重新积累排序样本。",
+    },
     "admin_audit": {
         "label": "管理操作审计",
         "where": "数据库",
@@ -150,7 +160,7 @@ TARGETS: Mapping[str, Mapping[str, Any]] = {
 
 #: 面板上的分组顺序：先安全后危险。
 _ORDER: tuple[str, ...] = (
-    "dedup", "history", "event_dedup", "recent_images",
+    "dedup", "history", "event_dedup", "recent_images", "relay_metrics",
     "group_members", "violations", "admin_audit", "raw_messages",
 )
 

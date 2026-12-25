@@ -91,6 +91,7 @@ KEY_THEME: Mapping[str, str] = {
     "review_card": "channels",
     # 语义判定
     "llm_enable": "judge",
+    "llm_relay_enabled": "judge",
     "judge_provider_id": "judge",
     "judge_system_prompt": "judge",
     # 图片与表情包

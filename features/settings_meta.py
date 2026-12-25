@@ -163,6 +163,8 @@ def effective_group_scoped_keys() -> frozenset[str]:
 #: 注意 ``notify_email_to`` **不在本表** —— 它是按群配置的收件人，归
 #: :func:`effective_group_scoped_keys` 管。
 ELSEWHERE_KEYS: Mapping[str, str] = {
+    keys.LLM_RELAY_ENABLED: "模型调用管理",
+    keys.ADV_RELAY_TOTAL_TIMEOUT_SECONDS: "模型调用管理",
     keys.NOTIFY_EMAIL_ENABLE: "邮件通知",
     keys.NOTIFY_MAIL_FROM: "邮件通知",
     keys.NOTIFY_SMTP_HOST: "邮件通知",
