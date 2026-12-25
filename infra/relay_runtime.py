@@ -96,6 +96,7 @@ class RelayRuntime:
         self._initialized = False
         self._config_errors: set[tuple[str, int]] = set()
         self._circuits: dict[tuple[str, int, str], _Circuit] = {}
+        self._last_cooldown_recovery_notice: dict[str, float] = {}
         self._in_flight: dict[tuple[str, int, str], int] = {}
         self._slot_waiters: set[asyncio.Event] = set()
         self._sequence = 0
@@ -685,6 +686,47 @@ class RelayRuntime:
                 cleared += 1
         self.clear_config_error(route_id)
         return cleared
+
+    def recover_all_if_cooldown_exhausted(
+        self,
+        modality: str,
+        *,
+        snapshot: RelaySnapshot | None = None,
+    ) -> int:
+        """当所有非配置错误的可选线路都在冷却时，立即全部恢复一次。
+
+        只要还有一条正常线路、半开探针或可等待并发的线路，就不会触发。
+        配置错误线路不参与该兜底，也不清除其配置错误标记。
+        """
+        snap = snapshot or self._snapshot
+        candidates = [
+            route for route in snap.routes
+            if route.enabled and route.supports(modality)
+        ]
+        recoverable = [
+            route for route in candidates
+            if (route.id, route.generation) not in self._config_errors
+        ]
+        if not recoverable:
+            return 0
+        now = self._monotonic()
+        states = [
+            self.circuit_status(route, modality, now_mono=now).get("state")
+            for route in recoverable
+        ]
+        if not all(state == "cooldown" for state in states):
+            return 0
+        for route in recoverable:
+            self._circuits.pop((route.id, route.generation, modality), None)
+        last_notice = self._last_cooldown_recovery_notice.get(modality, 0.0)
+        if now - last_notice >= 30.0:
+            self._last_cooldown_recovery_notice[modality] = now
+            _log.warning(
+                "[N-Guard] 可选中转线路全部处于限流/冷却，已立即恢复 %d 条线路并重新尝试（%s）",
+                len(recoverable),
+                modality,
+            )
+        return len(recoverable)
 
     def in_flight(self, route: RelayRoute, modality: str) -> int:
         return int(self._in_flight.get((route.id, route.generation, modality), 0))

@@ -299,6 +299,110 @@ class RelayRuntimeTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(self.runtime.circuit_status(route, "text")["state"], "closed")
 
+    async def test_all_routes_cooling_are_immediately_recovered_for_next_review(self):
+        first = await self._add_route("冷却 A", "cool-a")
+        second = await self._add_route("冷却 B", "cool-b")
+        await self._enable(circuit_cooldown_seconds=300.0)
+        for route_id in (first, second):
+            route = self.runtime.route(route_id)
+            reservation = self.runtime.try_reserve(route, "text")
+            self.assertIsNotNone(reservation)
+            self.runtime.finish_reservation(
+                reservation,
+                outcome=OUTCOME_RATE_LIMITED,
+                latency_ms=100,
+                size_band="small",
+                retry_after=300.0,
+            )
+            self.assertEqual(
+                self.runtime.circuit_status(route, "text")["state"], "cooldown"
+            )
+
+        self.client.handler = lambda route, kwargs: valid_result("VALID", 20)
+        router = RelayRouter(self.runtime)
+        text, reason, _used = await router.chat_ex_validated(
+            system_prompt="sys", prompt="msg", timeout=1.0,
+            validator=lambda value: value == "VALID",
+        )
+        self.assertEqual((text, reason), ("VALID", REASON_OK))
+        self.assertEqual(len(self.client.calls), 1)
+        self.assertEqual(
+            self.runtime.circuit_status(self.runtime.route(first), "text")["state"], "closed"
+        )
+        self.assertEqual(
+            self.runtime.circuit_status(self.runtime.route(second), "text")["state"], "closed"
+        )
+
+    async def test_available_route_does_not_clear_other_route_cooldown(self):
+        cooled = await self._add_route("冷却线", "cool-one")
+        healthy = await self._add_route("健康线", "healthy-one")
+        await self._enable(circuit_cooldown_seconds=300.0)
+        route = self.runtime.route(cooled)
+        reservation = self.runtime.try_reserve(route, "text")
+        self.runtime.finish_reservation(
+            reservation,
+            outcome=OUTCOME_RATE_LIMITED,
+            latency_ms=100,
+            size_band="small",
+            retry_after=300.0,
+        )
+        self.assertIsNotNone(self.runtime.route(healthy))
+        self.assertEqual(self.runtime.recover_all_if_cooldown_exhausted("text"), 0)
+        self.assertEqual(
+            self.runtime.circuit_status(route, "text")["state"], "cooldown"
+        )
+
+    async def test_rate_limited_attempt_recovers_remaining_cooled_route_in_same_review(self):
+        first = await self._add_route("先限流", "limit-first")
+        second = await self._add_route("已冷却", "cool-second")
+        await self._enable(circuit_cooldown_seconds=300.0, max_attempts=3)
+
+        cooled_route = self.runtime.route(second)
+        reservation = self.runtime.try_reserve(cooled_route, "text")
+        self.runtime.finish_reservation(
+            reservation,
+            outcome=OUTCOME_RATE_LIMITED,
+            latency_ms=100,
+            size_band="small",
+            retry_after=300.0,
+        )
+
+        def handler(route, kwargs):
+            if route.id == first:
+                return RelayCallResult(
+                    "", OUTCOME_RATE_LIMITED, "rate_limited", "429", 40, retry_after=60.0
+                )
+            return valid_result("SECOND-OK", 30)
+
+        self.client.handler = handler
+        router = RelayRouter(self.runtime)
+        text, reason, used = await router.chat_ex_validated(
+            system_prompt="sys", prompt="msg", timeout=1.0,
+            validator=lambda value: value == "SECOND-OK",
+        )
+        self.assertEqual((text, reason), ("SECOND-OK", REASON_OK))
+        self.assertEqual(used, "relay:" + second)
+        self.assertEqual([call[0] for call in self.client.calls], [first, second])
+
+    async def test_last_route_rate_limit_clears_all_cooldowns_before_return(self):
+        route_id = await self._add_route("唯一线路", "only-rate-limited")
+        await self._enable(circuit_cooldown_seconds=300.0, normal_concurrency=1, max_attempts=1)
+        self.client.handler = lambda route, kwargs: RelayCallResult(
+            "", OUTCOME_RATE_LIMITED, "rate_limited", "429", 20, retry_after=300.0
+        )
+        router = RelayRouter(self.runtime)
+        text, reason, _used = await router.chat_ex_validated(
+            system_prompt="sys", prompt="msg", timeout=1.0,
+            validator=lambda value: True,
+        )
+        self.assertEqual(text, "")
+        self.assertEqual(reason, "rate_limited")
+        self.assertEqual(len(self.client.calls), 1)
+        self.assertEqual(
+            self.runtime.circuit_status(self.runtime.route(route_id), "text")["state"],
+            "closed",
+        )
+
     async def test_busy_route_waits_for_released_capacity(self):
         await self._add_route("单并发", "single", concurrency=1)
         await self._enable(normal_concurrency=1, max_attempts=1, capacity_wait_seconds=1.0)
@@ -709,4 +813,3 @@ class RelayValidationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

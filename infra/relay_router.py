@@ -166,6 +166,23 @@ class RelayRouter:
                 return True
             return False
 
+        def launch_or_recover() -> bool:
+            if launch_normal():
+                return True
+            has_untried = any(route.id not in attempted_ids for route, _stats in ranked)
+            if (
+                not has_untried
+                or attempted_count >= max_attempts
+                or remaining() < 0.5
+            ):
+                return False
+            recovered = self.runtime.recover_all_if_cooldown_exhausted(
+                modality, snapshot=snapshot
+            )
+            if recovered <= 0:
+                return False
+            return launch_normal()
+
         def fallback_ready() -> tuple[str, Any] | None:
             if not bool(policy.get("fallback_enabled")):
                 return None
@@ -258,7 +275,7 @@ class RelayRouter:
                 return REASON_RATE_LIMITED
             return REASON_BUSY
 
-        if not launch_normal():
+        if not launch_or_recover():
             last_reason = unable_reason()
             last_detail = "当前没有空闲且可用的中转线路"
         while True:
@@ -279,7 +296,7 @@ class RelayRouter:
 
             if new_hedge_due and not fallback_launched:
                 if len(normal_active) < normal_concurrency and attempted_count < max_attempts:
-                    if launch_normal():
+                    if launch_or_recover():
                         continue
 
             if not active:
@@ -292,7 +309,7 @@ class RelayRouter:
                     if fallback is not None and not fallback_launched:
                         wait_until = min(wait_until, fallback_due)
                     await self.runtime.wait_for_slot(max(0.01, wait_until - time.monotonic()))
-                    if launch_normal():
+                    if launch_or_recover():
                         last_reason = REASON_BUSY
                         last_detail = ""
                         continue
@@ -372,13 +389,13 @@ class RelayRouter:
                     and len(normal_active) < normal_concurrency
                     and attempted_count < max_attempts
                 ):
-                    launch_normal()
+                    launch_or_recover()
                 continue
 
             if new_hedge_due and not fallback_launched:
                 normal_active = [item for item in active.values() if item.kind == "normal"]
                 if len(normal_active) < normal_concurrency and attempted_count < max_attempts:
-                    launch_normal()
+                    launch_or_recover()
 
         # 总预算耗尽：对仍在途的线路按本次超时记账，再取消本地任务。
         # 取消不代表上游一定停止计费，但调用方确实没有在预算内拿到结果。
@@ -397,6 +414,9 @@ class RelayRouter:
         self.last_detail = last_detail or "本次模型判定预算已用完"
         if active or attempted_count > 0 and last_reason in (REASON_NOT_CONFIGURED, REASON_BUSY):
             last_reason = REASON_TIMEOUT
+        # 哪怕本次审核已经用完尝试次数，只要池内所有可恢复线路都处于
+        # 限流/冷却，也立刻清掉冷却，保证紧接着到达的消息可以再次尝试。
+        self.runtime.recover_all_if_cooldown_exhausted(modality, snapshot=snapshot)
         return "", last_reason or REASON_TIMEOUT, ""
 
     async def _call_route(
