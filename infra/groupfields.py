@@ -55,6 +55,7 @@ FIELD_SPECS: Mapping[str, tuple[Any, str]] = {
     "review_schedule_enabled": (_parse_bool, "每日定时审核（开启 / 关闭）"),
     "review_schedule_start": (_parse_time, "每日审核开始时间（HH:MM）"),
     "review_schedule_end": (_parse_time, "每日审核结束时间（HH:MM）"),
+    "allow_member_report": (_parse_bool, "允许群成员举报"),
     "judge_system_prompt": (_parse_text, "本群判定提示词（随消息一起交给大模型）"),
     "judge_provider_id": (_parse_text, "本群判定模型（留空用插件级默认）"),
     # 专用审图模型：**只在消息带图时**启用。用户可以因此把主模型换成更便宜的，
@@ -131,6 +132,7 @@ FIELD_KINDS: Mapping[str, tuple[str, tuple[str, ...]]] = {
     "review_schedule_enabled": ("bool", ()),
     "review_schedule_start": ("time", ()),
     "review_schedule_end": ("time", ()),
+    "allow_member_report": ("bool", ()),
     "judge_system_prompt": ("multiline", ()),
     "judge_provider_id": ("provider", ()),
     "vision_provider_id": ("provider", ()),
@@ -234,6 +236,7 @@ PRIMARY_FIELDS: tuple[str, ...] = (
     "review_schedule_enabled",
     "review_schedule_start",
     "review_schedule_end",
+    "allow_member_report",
     "judge_system_prompt",
     "judge_provider_id",
     "judge_fallback_providers",

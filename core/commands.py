@@ -168,6 +168,10 @@ class CommandContext:
     settings: Any = None
     now: float = 0.0
     services: Mapping[str, Any] = field(default_factory=dict)
+    #: 本次事件对应的平台端口与通知端口。命令需要执行平台动作时从这里取，
+    #: 避免从「最近一次事件」缓存取到另一个机器人实例。
+    platform: Any = None
+    notifier: Any = None
 
 
 @dataclass(frozen=True)

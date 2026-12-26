@@ -685,7 +685,7 @@ class RawMessageMixin:
         cols = self._QUOTABLE_COLS.format(n=_QUOTABLE_EXCERPT_CHARS)
         sql = (
             f"SELECT {cols} FROM raw_messages"
-            " WHERE group_ref = ? AND quote_ref = ?"
+            " WHERE group_ref = ? AND quote_ref <> '' AND quote_ref = ?"
             # 同一条消息理论上可能有多次落盘（重发/补落）；取最近一次即可。
             " ORDER BY id DESC LIMIT 1"
         )
@@ -1295,7 +1295,7 @@ class RawMessageMixin:
             row = self._conn.execute(
                 "SELECT id, ts, message_ts, platform, platform_id, group_ref, sender_ref,"
                 " sender_name, message_id, message_type, quote_ref,"
-                " payload, rendered, extra, truncated"
+                " payload, rendered, extra, truncated, recalled_at, direction"
                 " FROM raw_messages WHERE id = ?",
                 (row_id,),
             ).fetchone()
@@ -1307,7 +1307,8 @@ class RawMessageMixin:
             "sender_name": row[7], "message_id": row[8], "message_type": row[9],
             "quote_ref": row[10],
             "payload": row[11], "rendered": row[12], "extra": row[13],
-            "truncated": bool(row[14]),
+            "truncated": bool(row[14]), "recalled_at": float(row[15] or 0.0),
+            "direction": str(row[16] or "in"),
         }
 
     async def purge_raw_messages(self, *, before: float | None = None) -> int:

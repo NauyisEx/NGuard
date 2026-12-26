@@ -148,6 +148,10 @@ class EffectivePolicy:
     #: 不需要改任何阶段的代码 —— 这是"阶段不读配置"的关键实现。
     rule_flags: Mapping[str, bool] = field(default_factory=dict)
 
+    #: 允许普通群成员引用消息并发送「群守卫举报」。默认关闭，按群显式开启。
+    #: 放在字段序列末尾以保持旧位置参数的兼容性。
+    allow_member_report: bool = False
+
     def rule_enabled(self, name: str, default: bool = True) -> bool:
         """按规则名回答本策略下这条规则是否启用。
 

@@ -9219,6 +9219,41 @@
         skipped: "跳过", started: "处理中", interrupted: "中断"
       };
       var roleLabels = { owner: "群主", admin: "管理员", member: "成员", unknown: "未知" };
+      var reportStateLabels = {
+        disabled: "未开启群成员举报", review_disabled: "本群审核总开关未开启",
+        group_unbound: "本群尚未完成绑定",
+        no_quote: "未引用消息",
+        unlocatable_quote: "引用无法定位原消息", target_not_found: "引用消息不在本机记录",
+        target_unavailable: "无法读取被举报消息", target_not_reportable: "被举报消息不可处置",
+        already_recalled: "消息已经撤回", clean: "大模型判定未违规",
+        suspect: "疑似提示词注入，未处置", undecided: "大模型未给出有效结论",
+        below_threshold: "违规但未达到处置阈值", no_actions: "违规但本群未配置处置动作",
+        dry_run: "演练模式未实际处置", actions_skipped: "处置动作均未执行",
+        handled: "已按本群配置处置", action_failed: "处置动作存在失败",
+        duplicate: "30 秒内重复举报",
+        internal_error: "举报处理内部错误"
+      };
+      var reportVerdictLabels = {
+        clean: "未违规", violation: "违规", suspect: "疑似注入", undecided: "未判定"
+      };
+      var reportActionLabels = {
+        recall: "撤回", warn: "群内警告", mute: "禁言", notify: "通知管理员"
+      };
+      function reportActionText(value) {
+        var text = String(value || "");
+        var at = text.indexOf(":");
+        var state = at >= 0 ? text.slice(0, at) : text;
+        var code = at >= 0 ? text.slice(at + 1) : "";
+        var codeLabels = {
+          dry_run: "演练模式未执行", disabled: "未启用", skipped: "条件不满足",
+          permission_denied: "机器人权限不足", not_supported: "平台不支持",
+          timeout: "请求超时", rate_limited: "平台限流", not_run: "未执行",
+          failed: "调用失败"
+        };
+        if (state === "ok") return "成功";
+        if (state === "failed") return "失败（" + (codeLabels[code] || code || "未知") + "）";
+        return "未执行（" + (codeLabels[code] || code || "条件不满足") + "）";
+      }
       rows.forEach(function (item) {
         if (!item || typeof item !== "object") return;
         var tr = el("tr");
@@ -9254,6 +9289,33 @@
         }
         if (typeof details.recall === "string" && details.recall) {
           outcomeNotes.push("无权限命令撤回 " + details.recall);
+        }
+        if (typeof details.report_state === "string" && details.report_state) {
+          outcomeNotes.push("举报处理：" + (reportStateLabels[details.report_state] || details.report_state));
+          if (typeof details.report_target_message_id === "string" && details.report_target_message_id) {
+            outcomeNotes.push("被举报消息：" + details.report_target_message_id);
+          }
+          if (typeof details.report_verdict === "string" && details.report_verdict) {
+            var reportVerdict = reportVerdictLabels[details.report_verdict] || details.report_verdict;
+            if (typeof details.report_severity === "number") {
+              reportVerdict += "（严重度 " + details.report_severity + "）";
+            }
+            outcomeNotes.push("大模型判定：" + reportVerdict);
+          }
+          if (details.report_actions && typeof details.report_actions === "object" && !Array.isArray(details.report_actions)) {
+            var reportParts = Object.keys(details.report_actions).map(function (name) {
+              return (reportActionLabels[name] || name) + " " + reportActionText(details.report_actions[name]);
+            });
+            if (reportParts.length) outcomeNotes.push("处置结果：" + reportParts.join("；"));
+          }
+          if (details.report_violation_duplicate === true) {
+            outcomeNotes.push("违规记录：同消息已存在，未重复写入");
+          } else if (details.report_violation_stored === false) {
+            outcomeNotes.push("违规记录：写入失败");
+          }
+          if (typeof details.report_note === "string" && details.report_note) {
+            outcomeNotes.push("备注：" + details.report_note);
+          }
         }
         var resultCell = el("td");
         resultCell.innerHTML = esc(statusLabels[item.status] || item.status || "未知") +

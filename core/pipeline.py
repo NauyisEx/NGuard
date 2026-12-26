@@ -231,7 +231,9 @@ class GuardPipeline:
                     accepted=True, envelope=envelope, plan=plan.value,
                     skip_reason="simulate", diagnostics=dispatch_diag + ("command:skipped:simulate",),
                 )
-            reply, audit_id = await self._run_command(envelope, policy, now)
+            reply, audit_id = await self._run_command(
+                envelope, policy, now, platform=platform, notifier=notifier
+            )
             return PipelineOutcome(
                 accepted=True,
                 envelope=envelope,
@@ -408,7 +410,7 @@ class GuardPipeline:
             self._note_skip(f"platform_scope_read_failed:{type(exc).__name__}")
             return ()
 
-    def _command_budget(self) -> float:
+    def _command_budget(self, command: Any = None, policy: EffectivePolicy | None = None) -> float:
         """命令层兜底超时的**动态**值（每次执行现算）。
 
         ⚠️ 不能沿用构造期的 ``self._command_timeout``（默认 5 秒）：平台调用
@@ -418,12 +420,33 @@ class GuardPipeline:
         现算而不是构造期算：``api_timeout_seconds`` 是**面板可调**的，
         构造期读成常量会让"改了配置要重启才生效"（本项目三令五申的坑）。
         """
-        return stage_budgets.command_budget(
+        budget = stage_budgets.command_budget(
             self._settings, floor=self._command_timeout
         )
+        hook = getattr(command, "timeout_budget", None) if command is not None else None
+        if callable(hook):
+            try:
+                budget = max(
+                    budget,
+                    float(hook(settings=self._settings, policy=policy) or 0.0),
+                )
+            except Exception as exc:
+                self._note_skip(f"command_budget_failed:{type(exc).__name__}")
+                _log.warning(
+                    "[N-Guard] 命令「%s」预算申报失败（使用默认命令预算）：%s",
+                    str(getattr(command, "name", "") or "unknown"),
+                    type(exc).__name__,
+                )
+        return budget
 
     async def _run_command(
-        self, envelope: Any, policy: EffectivePolicy, now: float
+        self,
+        envelope: Any,
+        policy: EffectivePolicy,
+        now: float,
+        *,
+        platform: Any = None,
+        notifier: Any = None,
     ) -> tuple[str, int]:
         registry = self._commands
         command = registry.match(envelope.text) if registry is not None else None
@@ -470,11 +493,15 @@ class GuardPipeline:
             settings=self._settings,
             now=now,
             services=dict(self._services),
+            platform=platform if platform is not None else self._services.get("platform"),
+            notifier=notifier if notifier is not None else self._services.get("notifier"),
         )
         try:
             reply = command.run(ctx)
             if asyncio.iscoroutine(reply) or isinstance(reply, asyncio.Future):
-                reply = await asyncio.wait_for(reply, timeout=self._command_budget())
+                reply = await asyncio.wait_for(
+                    reply, timeout=self._command_budget(command, policy)
+                )
         except asyncio.TimeoutError:
             self._note_skip(f"command_timeout:{name}")
             return await done(

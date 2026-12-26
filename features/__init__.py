@@ -41,6 +41,7 @@ from .moderation_feature import MODERATION_FEATURE
 from .pairing_feature import PAIRING_FEATURE
 from .platform_feature import PLATFORM_FEATURE, SUPPORTED_PLATFORMS
 from .raw_feature import RAW_ARCHIVE_FEATURE
+from .report_feature import REPORT_FEATURE
 from .services_feature import SERVICES_FEATURE
 from .selftest_feature import SELFTEST_FEATURE
 from .startup_checks import STARTUP_CHECKS_FEATURE
@@ -70,6 +71,7 @@ __all__ = [
     "PAIRING_FEATURE",
     "PLATFORM_FEATURE",
     "RAW_ARCHIVE_FEATURE",
+    "REPORT_FEATURE",
     "SERVICES_FEATURE",
     "SELFTEST_FEATURE",
     "STARTUP_CHECKS_FEATURE",
@@ -165,6 +167,8 @@ BUILTIN_FEATURES: tuple[FeatureSpec, ...] = (
     # 排在 trace 之前 —— 两者都在 act/judge 之后，但"判定留痕"先于"消息去向留痕"
     # 更符合排查顺序（先看模型说了什么，再看处置结果）。
     JUDGE_TRACE_FEATURE,
+    # 群成员举报：命令执行时复用已装配的规则、动作和阶段，因此排在它们之后。
+    REPORT_FEATURE,
     TRACE_FEATURE,
     # webui 最后：它注册面板路由，不参与消息处理
     WEBUI_FEATURE,

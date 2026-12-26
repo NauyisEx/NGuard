@@ -398,6 +398,7 @@
       #view-admin-audit .admin-audit-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; }
       #view-admin-audit .admin-audit-summary-card { min-width:0; background:var(--panel); }
       #view-admin-audit .admin-audit-trend-card { background:var(--panel); }
+      #view-admin-audit table td { overflow-wrap:anywhere; }
       .admin-audit-group-filter { display:grid; gap:8px; min-width:0; }
       .admin-audit-trend { display:grid; align-items:stretch; gap:5px; height:auto; }
       .admin-audit-trend-item { display:flex; min-width:0; height:108px; flex-direction:column;
@@ -873,7 +874,7 @@
     </div>
     <!-- Keep this asset cache key synchronized with metadata.yaml by running
          `py -3 tools/sync_version.py` after adding the release entry to CHANGELOG.md. -->
-    <script src="./relay.js?v=0.81.6"></script>
-    <script src="./app.js?v=0.81.6"></script>
+    <script src="./relay.js?v=0.82.2"></script>
+    <script src="./app.js?v=0.82.2"></script>
   </body>
 </html>

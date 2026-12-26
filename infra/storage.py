@@ -819,6 +819,96 @@ class SqliteStore(
             return False
         return True
 
+    async def add_violation_once(
+        self,
+        *,
+        envelope: MessageEnvelope,
+        severity: int,
+        category: str,
+        reason: str,
+        rule_names: Sequence[str],
+        dry_run: bool,
+        timestamp: float,
+    ) -> dict[str, Any]:
+        """写入举报判定结果；同一群同一消息只保留一条同类型记录。
+
+        群成员举报不会改变原消息本身。重复举报或自动审核已经记录过的消息时，
+        不应重复增加违规次数。这里用共享连接锁包住“查重 + 插入”，避免并发
+        举报在两次请求之间同时通过查重。返回结构化结果而不是静默布尔值。
+        """
+        if not self.ready:
+            return {"stored": False, "duplicate": False, "reason": "not_ready"}
+        message_id = str(getattr(envelope, "message_id", "") or "").strip()
+        if not message_id:
+            stored = await self.add_violation(
+                envelope=envelope,
+                severity=severity,
+                category=category,
+                reason=reason,
+                rule_names=rule_names,
+                dry_run=dry_run,
+                timestamp=timestamp,
+            )
+            return {
+                "stored": bool(stored),
+                "duplicate": False,
+                "reason": "" if stored else "write_failed",
+            }
+        row = (
+            float(timestamp),
+            envelope.platform,
+            envelope.platform_id,
+            envelope.group_ref,
+            envelope.sender_ref,
+            envelope.sender_name,
+            message_id,
+            int(severity),
+            str(category),
+            str(reason),
+            ",".join(str(r) for r in rule_names),
+            envelope.text[: self._text_len] if self._text_len else "",
+            1 if dry_run else 0,
+        )
+        try:
+            return await asyncio.to_thread(
+                self._insert_violation_once,
+                row,
+                str(envelope.platform_id or ""),
+                str(envelope.group_ref or ""),
+                message_id,
+                1 if dry_run else 0,
+            )
+        except Exception as exc:
+            _log.warning("[N-Guard] 写入举报违规记录失败：%s", exc)
+            return {"stored": False, "duplicate": False, "reason": "write_failed"}
+
+    def _insert_violation_once(
+        self,
+        row: tuple,
+        platform_id: str,
+        group_ref: str,
+        message_id: str,
+        dry_run: int,
+    ) -> dict[str, Any]:
+        assert self._conn is not None
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT id FROM violations"
+                " WHERE platform_id = ? AND group_ref = ? AND message_id = ?"
+                " AND dry_run = ? LIMIT 1",
+                (platform_id, group_ref, message_id, dry_run),
+            ).fetchone()
+            if existing is not None:
+                return {"stored": False, "duplicate": True, "reason": "duplicate"}
+            self._conn.execute(
+                "INSERT INTO violations (ts, platform, platform_id, group_ref,"
+                " sender_ref, sender_name, message_id, severity, category, reason,"
+                " rules, text, dry_run) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                row,
+            )
+            self._conn.commit()
+        return {"stored": True, "duplicate": False, "reason": ""}
+
     def _insert(self, row: tuple) -> None:
         assert self._conn is not None
         with self._lock:
@@ -1679,6 +1769,12 @@ def _migrate(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_raw_messages_group_effective_time "
         "ON raw_messages (group_ref, COALESCE(NULLIF(message_ts, 0), ts))"
+    )
+    # 必须在补 quote_ref 之后创建：从更老版本升级时，CREATE TABLE IF NOT EXISTS
+    # 不会给旧 raw_messages 加列，提前建索引会让整库初始化失败。
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_raw_messages_group_quote "
+        "ON raw_messages (group_ref, quote_ref, id DESC) WHERE quote_ref <> ''"
     )
 
 
