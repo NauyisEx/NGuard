@@ -637,6 +637,10 @@
       .command-heading h4 { margin:0; min-width:0; font-size:14px; }
       .command-heading h4 code { padding:0; border:0; background:transparent; color:var(--fg);
         font:inherit; font-weight:650; overflow-wrap:anywhere; }
+      .command-lookup-warning { margin:12px 0 0; padding:10px 12px; border:1px solid color-mix(in srgb,var(--warn) 42%,transparent);
+        border-radius:8px; background:color-mix(in srgb,var(--warn) 8%,var(--panel)); }
+      .command-lookup-warning strong { display:block; margin:0 0 4px; color:var(--warn); font-size:12px; }
+      .command-lookup-warning p { margin:0; font-size:12px; line-height:1.65; color:var(--fg); overflow-wrap:anywhere; }
       .command-description { margin:9px 0 0; font-size:13px; line-height:1.7; color:var(--muted); }
       .command-usage { border:0; border-top:1px solid var(--border); margin:16px -18px -18px;
         border-radius:0 0 10px 10px; background:transparent; }
@@ -874,7 +878,7 @@
     </div>
     <!-- Keep this asset cache key synchronized with metadata.yaml by running
          `py -3 tools/sync_version.py` after adding the release entry to CHANGELOG.md. -->
-    <script src="./relay.js?v=0.82.3"></script>
-    <script src="./app.js?v=0.82.3"></script>
+    <script src="./relay.js?v=0.82.5"></script>
+    <script src="./app.js?v=0.82.5"></script>
   </body>
 </html>

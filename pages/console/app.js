@@ -5397,6 +5397,11 @@
       var permissionLabel = typeof row.permission_label === "string" ? row.permission_label.slice(0, 80) :
         (row.super_admin_only === true ? "超级管理员" : (row.admin_only === true ? "管理员" : "所有成员"));
       var detail = typeof row.detail === "string" ? row.detail.slice(0, 16000) : "";
+      var lookupUnstable = row.lookup_may_be_unstable === true;
+      var lookupWarning = typeof row.lookup_warning === "string" ? row.lookup_warning.trim().slice(0, 4000) : "";
+      if (lookupUnstable && !lookupWarning) {
+        lookupWarning = "该命令依赖平台引用信息与本地记录反查，无法保证每次都能定位到目标消息。";
+      }
       var aliases = Array.isArray(row.aliases) ? row.aliases.slice(0, 20).filter(function (a) {
         return typeof a === "string";
       }).map(function (a) { return a.slice(0, 256); }) : [];
@@ -5409,7 +5414,23 @@
       heading.appendChild(el("h4", null, "<code>" + esc(name) + "</code>"));
       heading.appendChild(el("span", { class: row.admin_only === true ? "tag tag-warn" : "tag" },
         esc(permissionLabel)));
+      if (lookupUnstable) {
+        heading.appendChild(el("span", {
+          class: "tag tag-warn",
+          title: "引用反查可能不稳定，原因见本命令说明"
+        }, "可能不稳定"));
+      }
       card.appendChild(heading);
+      if (lookupUnstable) {
+        var lookupNotice = el("aside", {
+          class: "command-lookup-warning",
+          role: "note",
+          "aria-label": "引用反查稳定性说明"
+        });
+        lookupNotice.appendChild(el("strong", null, "引用反查可能不稳定"));
+        lookupNotice.appendChild(el("p", null, esc(lookupWarning)));
+        card.appendChild(lookupNotice);
+      }
       card.appendChild(el("p", { class: "command-description" }, esc(summary)));
       if (help || detail || examples.length || aliases.length) {
         var usage = el("details", { class: "ui-disclosure command-usage" });
@@ -5433,7 +5454,7 @@
       group.cards.appendChild(card);
       return { node: card, admin: row.admin_only === true,
         group: group,
-        terms: [name, summary, detail].concat(aliases).join(" ").toLocaleLowerCase() };
+        terms: [name, summary, detail, lookupWarning].concat(aliases).join(" ").toLocaleLowerCase() };
     });
     catalog.body.appendChild(list);
     var noResults = empty(rows.length ? "没有匹配的命令。" : "命令清单暂不可用，请检查命令注册表。");

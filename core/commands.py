@@ -614,6 +614,14 @@ class CommandRegistry:
                     "group_order": _command_order(command, "command_group_order", 100),
                     "command_order": _command_order(command, "command_order", 100),
                     "catalog_visible": bool(getattr(command, "catalog_visible", True)),
+                    #: 依赖引用反查的命令可声明“可能不稳定”及人话原因；
+                    #: 控制台只照后端字段显示，不按命令名硬编码。
+                    "lookup_may_be_unstable": bool(
+                        getattr(command, "lookup_may_be_unstable", False)
+                    ),
+                    "lookup_warning": str(
+                        getattr(command, "lookup_warning", "") or ""
+                    ),
                 }
             )
         # 按功能分组并保持组内顺序，避免相关命令被字母排序拆散。

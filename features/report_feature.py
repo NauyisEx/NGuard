@@ -16,6 +16,7 @@ from core.commands import CommandContext, CommandResult
 from core.features import FeatureContext, FeatureSpec
 from core.log import get_logger
 from core.validator import Limits
+from features.quoted_lookup import LOOKUP_STABILITY_REASON
 from features.report_review import ReportReviewer
 
 _log = get_logger()
@@ -49,6 +50,8 @@ class ReportCommand:
     examples = (
         "群守卫举报",
     )
+    lookup_may_be_unstable = True
+    lookup_warning = LOOKUP_STABILITY_REASON
 
     def __init__(self, *, stages: tuple[Any, ...] = (), rules: Any = None) -> None:
         self._stages = tuple(stages)

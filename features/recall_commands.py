@@ -57,6 +57,7 @@ _log = get_logger()
 
 #: 按正文回查的归一化与候选过滤与其他入口共用，避免两份实现漂移。
 from features.quoted_lookup import (
+    LOOKUP_STABILITY_REASON,
     lookup_candidates_by_content as _lookup_candidates_by_content,
 )
 
@@ -269,6 +270,8 @@ class RecallQuotedCommand:
         "群守卫撤回",
         "群守卫撤回 确认",
     )
+    lookup_may_be_unstable = True
+    lookup_warning = LOOKUP_STABILITY_REASON
 
     async def run(self, ctx: CommandContext) -> str:
         try:
@@ -373,17 +376,20 @@ class RecallQuotedCommand:
             candidates, saturated = await self._candidates_by_content(
                 ctx, store, group, quoted_text
             )
-            if len(candidates) == 1 and not saturated:
-                #: 唯一命中 ⇒ **直接撤**（用户 2026-10-12 定：一条就直接撤）。
+            if len(candidates) == 1:
+                #: 配置的时间与消息数构成有界反查范围。总消息量超过上限只代表
+                #: 还有更早记录未扫描；范围内唯一精确命中时可直接撤，避免高活跃
+                #: 群因为窗口总量超限而让引用撤回永久失败。
                 row = candidates[0]
             elif len(candidates) >= 1:
-                #: 多条（或候选被检索上限截断 ⇒ 可能还有更早的）⇒ **问用户**，不猜。
+                #: 多条精确命中 ⇒ **问用户**，不猜。
                 _remember_pending(group, sender, ctx, candidates, saturated)
                 newest = _fmt_hhmmss(candidates[0].get("at"))
-                #: 条数要说**实话**：窗口被检索上限截断时，不能声称"只有 N 条"
-                #: （那是拿上限当判据的另一种表现）。
-                if saturated and len(candidates) == 1:
-                    count_phrase = "至少有 1 条内容完全相同的（同名消息较多，可能还有更早的）"
+                if saturated:
+                    count_phrase = (
+                        f"检索达到上限，已找到 {len(candidates)} 条内容完全相同的"
+                        "（可能还有更早的）"
+                    )
                 else:
                     count_phrase = f"有 {len(candidates)} 条内容完全相同的"
                 return _QUOTE_AMBIGUOUS_HINT.format(

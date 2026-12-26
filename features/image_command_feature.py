@@ -30,6 +30,7 @@ from core.commands import CommandContext, argument_tokens
 from core.features import FeatureContext, FeatureSpec
 from core.log import get_logger
 from core.models import AttachmentKind
+from features.quoted_lookup import LOOKUP_STABILITY_REASON
 from features.recent_images import RecentImageCache
 from infra.media import sha256_hex
 from infra.storage_hashes import MAX_NOTE_CHARS
@@ -181,6 +182,13 @@ class ImageBlacklistCommand:
     #: ★ 不再给「全局」示例：那条路已经在执行层被拒绝（见 `_run`）。
     examples = (
         "群守卫拉黑图片",
+    )
+    lookup_may_be_unstable = True
+    lookup_warning = (
+        LOOKUP_STABILITY_REASON
+        + " 本命令的引用图片路径还依赖内存中的最近带图消息缓存；插件重启、缓存"
+        "达到 256 条上限或超过 10 分钟有效期后，原图片指纹会被淘汰。直接把图片和"
+        "命令放在同一条消息中发送时使用当前附件，不依赖引用反查，稳定性更高。"
     )
 
     async def run(self, ctx: CommandContext) -> str:

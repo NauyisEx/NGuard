@@ -365,7 +365,7 @@ class QuoteLookupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.code, "report_target_not_found")
         self.assertEqual(rule.calls, 0)
 
-    async def test_message_limit_returns_exhausted_instead_of_guessing(self) -> None:
+    async def test_message_limit_only_fails_when_no_unique_match_is_in_scope(self) -> None:
         settings = Settings({
             **default_settings(),
             keys.ADV_QUOTE_LOOKUP_WINDOW_HOURS: 72,
@@ -383,6 +383,14 @@ class QuoteLookupTests(unittest.IsolatedAsyncioTestCase):
                 quote_ref=f"REFIDX_new_{index:04d}",
                 message_ts=self.now - 3000 + index,
             )
+        # 举报命令自身的渲染也包含被引用正文；SQL 粗筛会命中它，精确比较必须剔除。
+        await self._add_target(
+            message_id="report-command-with-quote",
+            content=" 群守卫举报",
+            rendered="群守卫举报\n[引用内容]\n较新的无关正文 10",
+            quote_ref="REFIDX_reporter_own_0001",
+            message_ts=self.now - 1,
+        )
         rule = FakeRule(RuleResult.passed("llm"))
         result = await ReportCommand(rules=FakeRules(rule)).run(
             self._context(quoted_text="找不到的旧正文", settings=settings)
@@ -390,12 +398,12 @@ class QuoteLookupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.code, "report_lookup_window_exhausted")
         self.assertEqual(rule.calls, 0)
 
-        # 即使在已扫描的最近消息中恰好只命中一条，也不能把截断扫描当成全局唯一。
-        partial = await ReportCommand(rules=FakeRules(rule)).run(
+        # 总消息量超过上限只说明还有更早记录未扫描；最近范围内唯一精确命中应处理。
+        recent_unique = await ReportCommand(rules=FakeRules(rule)).run(
             self._context(quoted_text="较新的无关正文 10", settings=settings)
         )
-        self.assertEqual(partial.code, "report_lookup_window_exhausted")
-        self.assertEqual(rule.calls, 0)
+        self.assertEqual(recent_unique.code, "report_clean")
+        self.assertEqual(rule.calls, 1)
 
     async def test_retry_recovers_when_the_original_is_archived_after_the_quote(self) -> None:
         row = {

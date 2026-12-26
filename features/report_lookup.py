@@ -99,7 +99,8 @@ async def find_report_target(
 
     QQ 对同一条消息给出的引用令牌可能不同于原消息落盘的令牌，因此标识未命中
     并不等于消息不存在。消息刚到达时还可能仍在异步落盘，所以无结果时做有限
-    次数重查。扫描达到配置上限时无法确认是否还有同内容旧消息，一律拒绝猜测。
+    次数重查。配置的时间与消息数是有界搜索范围；范围内唯一精确命中即可处理，
+    多条精确命中仍拒绝猜测，无命中且范围被截断时提示上限。
     """
     truncated_seen = False
     for attempt in range(REPORT_LOOKUP_RETRIES):
@@ -122,13 +123,10 @@ async def find_report_target(
             )
             truncated_seen = truncated_seen or truncated
             unique = _dedupe_candidates(candidates)
-            if unique and truncated:
-                return None, outcome(
-                    "lookup_window_exhausted", "skipped",
-                    "report_lookup_window_exhausted",
-                    "反查范围达到上限，无法确认唯一消息，本次未处理。",
-                ), ""
             if unique:
+                # 配置的时间与消息数量共同定义本次有界反查范围。总消息量超过上限
+                # 只说明还有更早记录没扫描；范围内已经得到唯一精确命中时仍应处理。
+                # 否则高活跃群会因窗口总量长期超限而让所有引用命令永久失败。
                 selected, failure = _classify_content_matches(unique)
                 if selected is not None:
                     _log.info(

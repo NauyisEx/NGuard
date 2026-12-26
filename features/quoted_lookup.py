@@ -13,6 +13,15 @@ _log = get_logger()
 DEFAULT_LOOKUP_WINDOW_HOURS = 72
 DEFAULT_LOOKUP_MAX_MESSAGES = 1000
 
+LOOKUP_STABILITY_REASON = (
+    "QQ 开放平台不提供按消息 ID 拉取原消息的接口，引用事件里的引用令牌也不保证"
+    "与原消息落盘标识相同。N-Guard 只能查本地原始留痕，未命中时再按被引用正文"
+    "或图片文件名在配置的时间与消息数量范围内精确回查。机器人当时未收到、留痕"
+    "关闭或记录被清理、超出反查范围、相同内容存在多条、图片引用没有文件名时，"
+    "都可能找不到或无法确认目标，因此不能保证每次成功。无法确认时命令不会猜测"
+    "目标，可能跳过或要求进一步确认。"
+)
+
 
 def lookup_limits(ctx: Any) -> tuple[int, int]:
     """读取用户配置的反查时间窗口与最多检查消息数，带安全下限。"""
@@ -125,6 +134,7 @@ async def lookup_candidates_by_content(
 __all__ = [
     "DEFAULT_LOOKUP_MAX_MESSAGES",
     "DEFAULT_LOOKUP_WINDOW_HOURS",
+    "LOOKUP_STABILITY_REASON",
     "lookup_candidates_by_content",
     "lookup_limits",
 ]
