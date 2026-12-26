@@ -3,7 +3,7 @@
 (function () {
   "use strict";
 
-  var state = { modality: "text", range: "24h", data: null, notice: "", noticeKind: "" };
+  var state = { modality: "text", range: "24h", data: null };
   var ctx = null;
 
   function E(tag, attrs, text) {
@@ -23,8 +23,7 @@
     return isFinite(number) ? number : fallback;
   }
   function setNotice(message, kind) {
-    state.notice = String(message || "");
-    state.noticeKind = kind || "";
+    if (ctx && typeof ctx.notify === "function") ctx.notify(message, kind);
   }
   function refresh() {
     if (ctx && ctx.active()) ctx.refresh();
@@ -33,7 +32,6 @@
     var result = await ctx.post(route, payload);
     if (!result.ok) {
       setNotice(result.message || "操作失败", "error");
-      if (ctx.active()) ctx.renderCurrent();
       return null;
     }
     if (okMessage) setNotice(okMessage, "ok");
@@ -56,17 +54,6 @@
 
   function buildPage(data) {
     var nodes = [];
-    var noticeText = state.notice;
-    var noticeKind = state.noticeKind;
-    state.notice = "";
-    state.noticeKind = "";
-    if (noticeText) {
-      var notice = E("div", { class: "banner", role: "status" }, noticeText);
-      if (noticeKind === "ok") {
-        notice.style.borderColor = "color-mix(in srgb, var(--ok) 40%, transparent)";
-      }
-      nodes.push(notice);
-    }
     nodes.push(modePanel(data));
     nodes.push(statsRow(data.stats || {}));
     nodes.push(routesPanel(data));

@@ -42,6 +42,44 @@
       .banner { margin-bottom: 12px; padding: 9px 12px; border-radius: 8px;
         background: color-mix(in srgb, var(--warn) 14%, transparent);
         border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); font-size: 13px; }
+      /* 全局操作反馈固定在当前视口底部，滚动到页面任意位置都能立即看到。 */
+      .toast-region { position: fixed; z-index: 120; left: 50%;
+        bottom: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+        transform: translateX(-50%); width: min(460px, calc(100vw - 32px));
+        max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px);
+        overflow-y: auto; display: flex; flex-direction: column; gap: 8px;
+        pointer-events: none; scrollbar-width: thin; }
+      .toast-region:empty { display: none; }
+      .console-toast { --toast-color: var(--warn);
+        display: grid; grid-template-columns: 24px minmax(0, 1fr) 28px;
+        align-items: start; gap: 7px; padding: 10px 8px 10px 10px;
+        border: 1px solid color-mix(in srgb, var(--toast-color) 45%, var(--border));
+        border-left: 4px solid var(--toast-color); border-radius: 10px;
+        background: var(--panel); color: var(--fg);
+        box-shadow: 0 12px 32px rgba(15, 23, 42, .22);
+        pointer-events: auto; animation: console-toast-in .18s ease-out; }
+      .console-toast[data-kind="ok"] { --toast-color: var(--ok); }
+      .console-toast[data-kind="error"] { --toast-color: var(--danger); }
+      .console-toast-icon { display: grid; place-items: center; width: 22px; height: 22px;
+        margin-top: 1px; border-radius: 50%; color: var(--toast-color);
+        background: color-mix(in srgb, var(--toast-color) 14%, transparent);
+        font-size: 13px; font-weight: 800; line-height: 1; }
+      .console-toast-copy { align-self: center; min-width: 0; white-space: pre-wrap;
+        overflow-wrap: anywhere; font-size: 13px; line-height: 1.55; }
+      .console-toast-close { display: grid; place-items: center; width: 26px; height: 26px;
+        padding: 0; border: 0; border-radius: 7px; background: transparent;
+        color: var(--muted); cursor: pointer; font: inherit; font-size: 18px; line-height: 1; }
+      .console-toast-close:hover { background: var(--bg); color: var(--fg); }
+      .console-toast-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      @keyframes console-toast-in { from { opacity: 0; transform: translateY(8px); }
+        to { opacity: 1; transform: translateY(0); } }
+      @media (max-width: 560px) {
+        .toast-region { left: 12px; right: 12px; bottom: 12px;
+          bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+          width: auto; transform: none; max-height: calc(100vh - 24px);
+          max-height: calc(100dvh - 24px); }
+      }
+      @media (prefers-reduced-motion: reduce) { .console-toast { animation: none; } }
       /* ── 标签页导航：这就是"分多标签"的核心 ───────────────── */
       .tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px;
         background: var(--panel); border: 1px solid var(--border);
@@ -767,7 +805,7 @@
         <button id="refreshAll" class="btn btn-sm" type="button" title="刷新当前页面" aria-label="刷新当前页面">刷新</button>
       </header>
 
-      <div id="globalBanner" class="banner" hidden></div>
+      <div id="globalBanner" class="toast-region" role="region" aria-label="操作提示" aria-live="polite" aria-atomic="false"></div>
 
       <!-- 标签页：避免 AstrBot 默认那种"一长列从上往下滑" -->
       <div class="console-layout">
@@ -835,7 +873,7 @@
     </div>
     <!-- Keep this asset cache key synchronized with metadata.yaml by running
          `py -3 tools/sync_version.py` after adding the release entry to CHANGELOG.md. -->
-    <script src="./relay.js?v=0.81.5"></script>
-    <script src="./app.js?v=0.81.5"></script>
+    <script src="./relay.js?v=0.81.6"></script>
+    <script src="./app.js?v=0.81.6"></script>
   </body>
 </html>

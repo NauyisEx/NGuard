@@ -591,11 +591,59 @@
   });
 
   function banner(msg, kind) {
-    var box = document.getElementById("globalBanner");
-    if (!msg) { box.hidden = true; return; }
-    box.hidden = false;
-    box.textContent = msg;
-    box.style.borderColor = kind === "error" ? "var(--danger)" : "";
+    var region = document.getElementById("globalBanner");
+    if (!region) return;
+    var text = String(msg === null || msg === undefined ? "" : msg);
+    if (!text) { region.replaceChildren(); return; }
+    var tone = kind === "ok" ? "ok" : (kind === "error" ? "error" : "warn");
+
+    function clearTimer(node) {
+      if (node && node._nguardToastTimer) {
+        clearTimeout(node._nguardToastTimer);
+        node._nguardToastTimer = null;
+      }
+    }
+    function removeToast(node) {
+      clearTimer(node);
+      if (node && node.parentNode) node.parentNode.removeChild(node);
+    }
+    function armTimer(node, delay) {
+      clearTimer(node);
+      if (!delay) return;
+      node._nguardToastTimer = setTimeout(function () { removeToast(node); }, delay);
+    }
+
+    // 相同内容连续触发时放到栈底重新弹出，避免旧提示遮住新操作反馈。
+    Array.prototype.slice.call(region.children).forEach(function (node) {
+      if (node.dataset && node.dataset.message === text) removeToast(node);
+    });
+    while (region.children.length >= 3) removeToast(region.firstElementChild);
+
+    var toast = el("div", { class: "console-toast", "data-kind": tone, "data-message": text });
+    var icon = el("span", { class: "console-toast-icon", "aria-hidden": "true" },
+      tone === "ok" ? "✓" : "!");
+    var copy = el("div", { class: "console-toast-copy" });
+    copy.textContent = text;
+    var close = el("button", {
+      class: "console-toast-close", type: "button", "aria-label": "关闭提示", title: "关闭提示"
+    }, "×");
+    close.addEventListener("click", function () { removeToast(toast); });
+    toast.addEventListener("mouseenter", function () { clearTimer(toast); });
+    toast.addEventListener("mouseleave", function () {
+      armTimer(toast, tone === "ok" ? 4500 : (tone === "warn" ? 8000 : 0));
+    });
+    toast.addEventListener("focusin", function () { clearTimer(toast); });
+    toast.addEventListener("focusout", function (ev) {
+      if (ev && ev.relatedTarget && toast.contains(ev.relatedTarget)) return;
+      armTimer(toast, tone === "ok" ? 4500 : (tone === "warn" ? 8000 : 0));
+    });
+    toast.appendChild(icon);
+    toast.appendChild(copy);
+    toast.appendChild(close);
+    region.appendChild(toast);
+    region.scrollTop = region.scrollHeight;
+    // 成功与普通提示自动收起；错误保留到用户关闭，避免长错误被抢走。
+    armTimer(toast, tone === "ok" ? 4500 : (tone === "warn" ? 8000 : 0));
   }
 
   /* ── 各视图渲染 ───────────────────────────────────────────── */
@@ -4662,7 +4710,7 @@
         ? list.deletable
         : !list.builtin;   // 老后端没有该字段时回落到改造前行为（内置不可删）
       var delBtn = rowBtn(isGroupList ? "清除" : "删除", async function () {
-        if (!deletable) { banner(list.delete_blocked || "这张表不能删除。"); return; }
+        if (!deletable) { banner(list.delete_blocked || "这张表不能删除。", "error"); return; }
         var ok = await confirmDialog({
           title: isGroupList ? "清除这个群的图片黑名单？" : "删除这张表？",
           lines: isGroupList
@@ -4683,7 +4731,7 @@
         });
         if (!ok) { return; }
         var res = await call("apiPost", "imagelists/delete", { list_id: list.id });
-        if (!res.ok) { banner(res.message || "删除失败"); return; }
+        if (!res.ok) { banner(res.message || "删除失败", "error"); return; }
         imageListState.editing = 0;
         if (imageListState.entriesFor === list.id) imageListState.entriesFor = 0;
         if (imageListState.importListId === list.id) imageListState.importListId = 0;
@@ -5079,7 +5127,7 @@
         del.addEventListener("click", async function () {
           var out = await call("apiPost", "imagelists/item_remove",
             { list_id: list.id, hash_prefix: entry.hash_prefix });
-          if (!out.ok) { banner(out.message || "移除失败"); return; }
+          if (!out.ok) { banner(out.message || "移除失败", "error"); return; }
           banner(Number((out.data || {}).removed || 0) ? "已移除。" : "没有可移除的条目。");
           await renderImages(rootHost);
         });
@@ -9253,7 +9301,7 @@
     return page.render(host, {
       active: function () { return currentRender("relay", generation); },
       refresh: function () { activate("relay", true); },
-      renderCurrent: function () { return renderRelay(host); },
+      notify: banner,
       get: function (route, payload) { return call("apiGet", route, payload); },
       post: function (route, payload) { return call("apiPost", route, payload); },
       el: el, esc: esc,
