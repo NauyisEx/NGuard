@@ -11,7 +11,7 @@ import asyncio
 import time
 from typing import Any
 
-from core import stage_budgets
+from core import keys, stage_budgets
 from core.commands import CommandContext, CommandResult
 from core.features import FeatureContext, FeatureSpec
 from core.log import get_logger
@@ -137,7 +137,8 @@ class ReportCommand:
         if key is not None and outcome.state in {
             "undecided", "target_not_found", "target_unavailable",
             "target_not_reportable", "already_recalled", "group_unbound",
-            "review_disabled",
+            "review_disabled", "target_ambiguous", "lookup_window_exhausted",
+            "archive_disabled", "unlocatable_quote",
         }:
             self._recent.pop(key, None)
         return CommandResult(
@@ -151,12 +152,25 @@ class ReportCommand:
     def _report_key(ctx: CommandContext) -> tuple[str, str] | None:
         envelope = ctx.envelope
         quote_ref = str(getattr(envelope, "quoted_message_id", "") or "").strip()
-        if not quote_ref:
-            return None
-        return (str(getattr(envelope, "group_ref", "") or ""), quote_ref)
+        token = quote_ref
+        if not token:
+            quoted_text = str(
+                getattr(envelope, "quoted_target_text", "") or ""
+            ).strip()
+            if not quoted_text:
+                return None
+            token = "content:" + quoted_text
+        return (str(getattr(envelope, "group_ref", "") or ""), token)
+
+
+REPORT_CONFIG_KEYS = (
+    keys.ADV_QUOTE_LOOKUP_WINDOW_HOURS,
+    keys.ADV_QUOTE_LOOKUP_MAX_MESSAGES,
+)
 
 
 def install(ctx: FeatureContext) -> None:
+    ctx.declare_keys(*REPORT_CONFIG_KEYS)
     # Capture the already assembled stage/rule registries. The command runs
     # inside the pipeline and must not invoke the pipeline recursively.
     ctx.add_command(ReportCommand(stages=tuple(ctx.stages), rules=ctx.rules))

@@ -674,6 +674,13 @@ ADV_RAW_MAX_KB = "advanced.raw_archive_max_kb"
 #: 热闹的群一天能顶清净群一个月。条数是最后一道兜底。
 ADV_RAW_MAX_ROWS = "advanced.raw_archive_max_rows"
 
+#: 引用反查的时间窗口（小时）。QQ 的 ref_msg_idx 与原消息 msg_idx 不保证相等时，
+#: 需要按被引用正文/图片文件名回查本地记录；这里决定最近多久的记录参与回查。
+ADV_QUOTE_LOOKUP_WINDOW_HOURS = "advanced.quote_lookup_window_hours"
+
+#: 引用反查最多检查最近多少条消息。和上面的时间窗口同时生效，防止大库全表扫描。
+ADV_QUOTE_LOOKUP_MAX_MESSAGES = "advanced.quote_lookup_max_messages"
+
 #: 告警邮件是否附上**原始内容**（原始结构 + 未截断全文）。
 ADV_RAW_MAIL_ENABLE = "advanced.raw_archive_mail"
 

@@ -8,6 +8,7 @@ import re
 from dataclasses import dataclass, replace
 from typing import Any, Mapping, Sequence
 
+from core import keys
 from core.collect_quote import QK_OPAQUE, QK_REFIDX, own_text_of
 from core.errors import ValidationFailed
 from core.log import get_logger
@@ -15,6 +16,7 @@ from core.models import MessageEnvelope, RawInbound
 from core.policy import EffectivePolicy
 from core.validator import Limits, validate_inbound
 from infra.groupref import binding_state
+from features.report_lookup import find_report_target
 from features.report_types import ReportOutcome, outcome
 
 _log = get_logger()
@@ -86,8 +88,14 @@ def _base_raw(
 ) -> RawInbound:
     content = payload.get("content")
     attachments = payload.get("attachments")
-    if not isinstance(attachments, (list, tuple)):
-        attachments = _attachments_from_extra(extra)
+    has_payload_url = isinstance(attachments, (list, tuple)) and any(
+        isinstance(item, Mapping) and str(item.get("url") or "").strip()
+        for item in attachments
+    )
+    if not has_payload_url:
+        fallback_attachments = _attachments_from_extra(extra)
+        if fallback_attachments:
+            attachments = fallback_attachments
     text = content if isinstance(content, str) else ""
     if not text.strip():
         rendered = str(row.get("rendered") or "")
@@ -177,13 +185,14 @@ async def resolve_report_target(
 
     quote_ref = str(getattr(envelope, "quoted_message_id", "") or "").strip()
     quote_kind = str(getattr(envelope, "quoted_ref_kind", "") or "")
+    quoted_text = str(getattr(envelope, "quoted_target_text", "") or "").strip()
     has_quote = bool(
         quote_ref
+        or quoted_text
         or quote_kind in (QK_REFIDX, QK_OPAQUE)
         or getattr(envelope, "quoted", ())
-        or str(getattr(envelope, "quoted_target_text", "") or "").strip()
     )
-    if not quote_ref:
+    if not quote_ref and not quoted_text:
         if has_quote:
             return None, outcome(
                 "unlocatable_quote", "skipped", "report_quote_unlocatable",
@@ -200,19 +209,25 @@ async def resolve_report_target(
             "存储暂时不可用，本次未处理。",
         )
     finder = getattr(store, "find_quoted_message", None)
-    if not callable(finder):
+    content_lookup = (
+        callable(getattr(store, "find_quoted_message_candidates", None))
+        or callable(getattr(store, "find_quoted_message_by_content", None))
+    )
+    if not (quote_ref and callable(finder)) and not (quoted_text and content_lookup):
         return None, outcome(
             "target_unavailable", "failed", "report_store_unsupported",
             "存储不支持核对引用消息，本次未处理。",
         )
-    try:
-        found = await finder(group_ref=str(envelope.group_ref or ""), quote_ref=quote_ref)
-    except Exception as exc:
-        _log.warning("[N-Guard] 查询举报目标失败（%s）", type(exc).__name__)
-        return None, outcome(
-            "target_unavailable", "failed", "report_lookup_failed",
-            "查询被举报消息失败，本次未处理。",
-        )
+    found, failure, _match_method = await find_report_target(
+        ctx,
+        store,
+        finder,
+        group=str(envelope.group_ref or ""),
+        quote_ref=quote_ref,
+        quoted_text=quoted_text,
+    )
+    if failure is not None:
+        return None, failure
     if not isinstance(found, Mapping):
         return None, outcome(
             "target_not_found", "skipped", "report_target_not_found",

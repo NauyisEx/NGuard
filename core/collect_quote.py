@@ -151,10 +151,11 @@ def clean_quote_ref(value: Any) -> str:
 #: 于是把"平台没给可反查标识"说成了"你没引用"。
 #: **归因错误的提示比没有提示更糟**：用户会去检查自己的操作，而问题不在这儿。
 #:
-#: 实测 ``ref_msg_idx`` 的两种形态（同一批样本）：``REFIDX_…``（135 字符）49 条
-#: —— 其中 30 条能在本地记录里反查到被引用那条（**这就是那把钥匙**）；
-#: ``TMP_…``（40 字符）18 条 —— 平台**没给可反查的标识**，本地 20000 条
-#: ``quote_ref`` 全是 ``REFIDX_``，恒命中不了（只能如实告知，不许假装成功）。
+#: ``ref_msg_idx`` 的形态：``REFIDX_…``（常为 135 字符）或 ``TMP_…``（常为 40 字符）。
+#: ⚠️ 2026-12-26 实测更正：同一消息的原消息 ``msg_idx`` 与引用事件里的 ``ref_msg_idx``
+#: **不一定逐字相同**（开头一段会不同）。因此它首先是平台引用令牌，不能假设等于本地
+#: ``raw_messages.quote_ref``；标识查不到时，必须用引用正文做有边界的精确回查，并且只在
+#: 唯一命中时处置。``TMP_…`` 仍然不能用于反查，只能如实说明。
 _REF_MSG_IDX_PREFIX = "ref_msg_idx="
 
 #: :func:`parse_quoted_ref` 的判定结果。
@@ -186,6 +187,50 @@ def own_text_of(rendered: Any) -> str:
     from .commands import strip_leading_mentions
 
     return strip_leading_mentions(head).strip()
+
+
+#: 附件在 ``rendered`` 开头的渲染标签（见 ``core.compose``）。按正文反查时两边都剥一次，
+#: 否则库里是 ``[图片] 文件名``、引用里只有文件名时永远比不中。
+_RENDER_ATTACH_LABEL_RE = re.compile(r"^\[(?:图片|视频|语音|文件|附件|语音转写)\]\s*(.*)$")
+
+
+def _own_text_lines(text: Any) -> tuple[str, tuple[str, ...]]:
+    raw = own_text_of(text or "")
+    plain: list[str] = []
+    attachments: list[str] = []
+    for line in raw.splitlines():
+        token = line.strip()
+        if not token:
+            continue
+        match = _RENDER_ATTACH_LABEL_RE.match(token)
+        if match:
+            value = match.group(1).strip()
+            if value:
+                plain.append(value)
+                attachments.append(value)
+        else:
+            plain.append(token)
+    return "\n".join(plain).strip(), tuple(dict.fromkeys(attachments))
+
+
+def normalize_own_text_for_compare(text: Any) -> str:
+    """提取并归一消息自己的正文，用于内容回查的精确比较。"""
+    return _own_text_lines(text)[0]
+
+
+def own_text_match_keys(text: Any) -> tuple[str, ...]:
+    """返回可用于精确回查的候选串。
+
+    - 普通文字消息：只返回完整正文，绝不让单行命中整条多行消息的一部分；
+    - 带渲染附件标签的消息：额外返回去掉 ``[图片]`` 等标签后的图片/文件文件名，
+      因为引用事件里可能只带回文件名，而原记录里是 ``[图片] 文件名``。
+    """
+    full, attachments = _own_text_lines(text)
+    keys: list[str] = []
+    for value in (full, *attachments):
+        if value and value not in keys:
+            keys.append(value)
+    return tuple(keys)
 
 
 #: 引用渲染段里标记「消息内容」的用语（采集层渲染而成，见 ``core/collect_nested.py``）。
@@ -438,6 +483,8 @@ __all__ = [
     "QK_REFIDX",
     "RENDER_QUOTED_MARKER",
     "clean_quote_ref",
+    "normalize_own_text_for_compare",
+    "own_text_match_keys",
     "own_text_of",
     "parse_quoted_message_id",
     "parse_quoted_ref",

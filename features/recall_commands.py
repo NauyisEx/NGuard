@@ -37,11 +37,10 @@
 
 from __future__ import annotations
 
-import re
 from datetime import datetime
 from typing import Any
 
-from core.collect_quote import QK_OPAQUE, own_text_of, quote_ref_fingerprint
+from core.collect_quote import QK_OPAQUE, quote_ref_fingerprint
 from core.commands import CommandContext
 from core.log import get_logger
 from core.models import CODE_EXPIRED
@@ -56,36 +55,11 @@ from features.moderation_common import (
 
 _log = get_logger()
 
-#: 送审渲染里**附件标签**的形态（与 ``core/compose.py`` 的 ``_label`` 同源）。
-#:
-#: ★ 为什么比对前要剥掉它（2026-10-17 生产复现）：图片 / 视频 / 语音 / 文件这类消息
-#: 落盘时是 ``[图片] 文件名``（见 ``core/compose.py`` 的 ``_label`` + ``{filename}``），
-#: 而引用里带回来的「被引用那条的正文」是**裸文件名**（``core/collect_nested.py``
-#: 把附件渲染成裸 ``filename`` / ``asr_text``）⇒ **两边形态不一致**。
-#: ``own_text_of`` 只切 ``[引用内容]`` 尾巴、**不剥**这类前缀，于是图片消息在
-#: 「按内容反查」退路里**永远比不中** —— 粗筛（``instr(rendered, needle)``）明明命中了
-#: 候选、却被这一步精确比对全剔掉，用户看到的是「引用的这条消息查不到记录」。
-#:
-#: ⚠️ 只剥**开头**的那一组**确定的渲染标签**，**不**剥正文里出现的普通方括号词
-#: （例如 ``[表情]`` —— 它不是本仓的渲染标签），也**不**在字符串中间剥：
-#: 中间剥会把"正文里恰好含 ``[图片]`` 的两条文本消息"从"唯一命中"变成"多条"
-#: （安全但退化了既有能力）。开头锚定既覆盖本次的图片（纯图渲染就是 ``[图片] 名``），
-#: 又对纯文本的既有行为零影响。
-_RENDER_ATTACH_LABEL_RE = re.compile(r"^\[(?:图片|视频|语音|文件|附件|语音转写)\]\s*")
+#: 按正文回查的归一化与候选过滤与其他入口共用，避免两份实现漂移。
+from features.quoted_lookup import (
+    lookup_candidates_by_content as _lookup_candidates_by_content,
+)
 
-
-def _normalize_for_compare(text: Any) -> str:
-    """把「按内容反查」比对的**任一边**归一到同一形态：剥附件渲染标签，再 strip。
-
-    ★ 归一化必须**成对做**（2026-10-17）：只归一一边 = "看起来修好了"，
-    反而会让本该零命中的场景凭空命中。所以调用方对 ``rendered`` 侧与 ``text`` 侧
-    **过同一个函数**。
-
-    ⚠️ 判据强度**不变**：仍然是「归一后的**整串完全相等**」，**不是**"包含即命中"
-    —— 后者会把「同名消息多条」从"问用户"退化成"撤错"（撤回不可逆，本项目明写的纪律）。
-    归一化只消掉**渲染层造成的形态差**，不放松"唯一命中"。
-    """
-    return _RENDER_ATTACH_LABEL_RE.sub("", str(text or "")).strip()
 
 #: 没引用任何消息时的提示（给"下一步怎么做"，不是"失败了"）。
 _NO_QUOTE_HINT = (
@@ -307,64 +281,10 @@ class RecallQuotedCommand:
     async def _candidates_by_content(
         self, ctx: CommandContext, store: Any, group: str, text: str
     ) -> tuple[list[Any], bool]:
-        """按「被引用那条的**正文**」反查候选。
-
-        返回 ``(候选, 是否被检索上限截断)``——**只返回候选，不做判断**。
-        截断为真时调用方**必须**把它当独立一档处理（问用户 / 如实说明）：
-        检索上限不是判据（见方法内的说明）。
-
-        两关过滤：
-        1. 存储层用 ``instr(rendered, 正文)`` 粗筛（同群 / 早于当前这条 / 有消息 ID /
-           **未撤回**）；
-        2. 这里再用 :func:`core.collect_quote.own_text_of` 取"**它自己的**正文"，
-           两边都过 :func:`_normalize_for_compare`（剥掉附件渲染标签）后**整串相等**
-           —— 粗筛会把"引用块里恰好也含这段话"的行带进来，必须剔掉，
-           否则会把**别人的**消息当成目标（撤错）。
-           ★ 成对归一（2026-10-17）：库里的图片是 ``[图片] 文件名``、引用里带回来的是
-           **裸文件名**，不归一两边就**永远比不中**（本次生产缺陷）；只归一一边则相反地
-           会凭空命中。判据仍是"整串相等"，不是"包含即命中"。
-        """
-        finder = getattr(store, "find_quoted_message_by_content", None)
-        if not callable(finder):
-            return []
-        not_after = float(getattr(ctx.envelope, "timestamp", 0.0) or 0.0) or float(
-            getattr(ctx, "now", 0.0) or 0.0
+        """按正文反查候选；唯一命中的安全约束由调用方执行。"""
+        return await _lookup_candidates_by_content(
+            ctx, store, group, text, scope="群守卫撤回"
         )
-        try:
-            rows = await finder(group_ref=group, text=text, not_after=not_after)
-        except Exception as exc:
-            _log.warning("[N-Guard] 群守卫撤回：内容反查失败 %s", type(exc).__name__)
-            return []
-        #: ★ **成对归一**（2026-10-17）：``text``（引用里带回来的被引用正文）与
-        #: ``own_text_of(rendered)``（库里那行的自己正文）过**同一个**函数再比整串。
-        needle = _normalize_for_compare(text)
-        matched = (
-            [
-                r
-                for r in (rows or [])
-                if _normalize_for_compare(own_text_of(r.get("rendered"))) == needle
-            ]
-            if needle
-            else []
-        )
-        #: ⚠️ **候选被检索上限截断时不许当"只有一条"用**（2026-10-12 用户提问逼出来的）：
-        #: 存储层取的是"最近 N 条含这段文字的行"，**N 是检索上限、不是判据** ——
-        #: 取回条数正好等于上限，说明"还有更早的没看到"，
-        #: 此时哪怕唯一命中也不可信（用户引用的可能就是那条更早的）。
-        #: ⇒ 显式上报"被截断"，由上层拒绝并说清原因。
-        limit = int(getattr(store, "CONTENT_LOOKUP_LIMIT", 0) or 0)
-        saturated = bool(limit and len(rows or []) >= limit)
-        if saturated:
-            _log.info(
-                "[N-Guard] 群守卫撤回：按正文反查的候选达到检索上限 %d ⇒ 判为不可确定", limit
-            )
-        if matched and not saturated:
-            _log.info(
-                "[N-Guard] 群守卫撤回：按正文反查命中 %d 条 —— %s",
-                len(matched),
-                "唯一，用它撤回" if len(matched) == 1 else "多条 ⇒ 先问用户要不要全撤",
-            )
-        return matched, saturated
 
     async def _run(self, ctx: CommandContext) -> str:
         group = group_of(ctx)

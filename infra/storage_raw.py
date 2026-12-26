@@ -444,8 +444,9 @@ class RawMessageMixin:
 
         Args:
             quote_ref: 平台在发消息响应里给的 ``ext_info.ref_idx`` ——
-                它就是这条**自己发的**消息的可引用 ID，用户从客户端引用它时
-                平台下发的正是同一个值，所以反查能对上。
+                它就是这条**自己发的**消息的可引用 ID。客户端引用时通常可用它
+                反查；平台下发的引用令牌并非保证逐字相同，调用方在未命中时还应按
+                被引用正文或图片文件名做有界精确回查。
         """
         return await self.add_raw_message(
             group_ref=group_ref,
@@ -511,7 +512,12 @@ class RawMessageMixin:
     CONTENT_LOOKUP_LIMIT = 60
 
     async def find_quoted_message_by_content(
-        self, *, group_ref: str = "", text: str = "", not_after: float = 0.0
+        self,
+        *,
+        group_ref: str = "",
+        text: str = "",
+        not_after: float = 0.0,
+        include_recalled: bool = False,
     ) -> list[Mapping[str, Any]]:
         """按「**被引用那条消息的正文**」反查**候选**（拿不到可反查标识时的退路）。
 
@@ -536,14 +542,119 @@ class RawMessageMixin:
             return []
         try:
             return await asyncio.to_thread(
-                self._find_by_content, ref, needle, float(not_after or 0.0)
+                self._find_by_content, ref, needle, float(not_after or 0.0),
+                bool(include_recalled),
             )
         except Exception as exc:
             _log.warning("[N-Guard] 按内容反查消息失败：%s", type(exc).__name__)
             return []
 
+    async def find_quoted_message_candidates(
+        self,
+        *,
+        group_ref: str = "",
+        text: str = "",
+        since: float = 0.0,
+        until: float = 0.0,
+        limit: int = 1000,
+        include_recalled: bool = False,
+    ) -> Mapping[str, Any]:
+        """在时间与消息数双上限内，按正文粗筛被引用消息候选。
+
+        ``limit`` 限制的是**实际参与检查的最近消息条数**，不是最终命中条数：
+        子查询先按群、有效消息时间倒序取最近 N 条，再在结果内做 ``instr`` 粗筛。
+        这样即使数据库很大，查询成本也有明确上界。是否触及上限通过
+        ``truncated`` 返回，调用方不能把“上限内唯一”误当成全库唯一。
+        """
+        ref = str(group_ref or "").strip()
+        needle = str(text or "").strip()
+        if not ref or not needle or not self.ready:
+            return {"rows": [], "truncated": False, "reason": "invalid_or_not_ready"}
+        try:
+            since_value = max(0.0, float(since or 0.0))
+            until_value = float(until or 0.0)
+            count = max(1, int(limit))
+        except (TypeError, ValueError):
+            return {"rows": [], "truncated": False, "reason": "invalid_arguments"}
+        if until_value <= 0:
+            until_value = time.time()
+        if since_value > until_value:
+            return {"rows": [], "truncated": False, "reason": "invalid_range"}
+        try:
+            return await asyncio.to_thread(
+                self._find_candidates_window,
+                ref, needle, since_value, until_value, count, bool(include_recalled),
+            )
+        except Exception as exc:
+            _log.warning("[N-Guard] 有界引用回查失败：%s", type(exc).__name__)
+            return {"rows": [], "truncated": False, "reason": "error"}
+
+    def _find_candidates_window(
+        self,
+        group_ref: str,
+        needle: str,
+        since: float,
+        until: float,
+        limit: int,
+        include_recalled: bool,
+    ) -> dict[str, Any]:
+        effective = "COALESCE(NULLIF(message_ts, 0), ts)"
+        recalled_clause = "" if include_recalled else " AND recalled_at = 0"
+        base_where = (
+            "WHERE group_ref = ? AND message_id <> ''"
+            + recalled_clause
+            + f" AND {effective} >= ? AND {effective} <= ?"
+        )
+        order = f" ORDER BY {effective} DESC, id DESC"
+        window_sql = (
+            "SELECT id, sender_name, quote_ref, message_id, message_type, rendered,"
+            f" direction, recalled_at, {effective} AS effective_ts"
+            " FROM raw_messages " + base_where + order + " LIMIT ?"
+        )
+        checked_sql = (
+            "checked AS (SELECT id, sender_name, effective_ts, quote_ref, message_id,"
+            " message_type, rendered, direction, recalled_at FROM recent"
+            " ORDER BY effective_ts DESC, id DESC LIMIT ?)"
+        )
+        sql = (
+            "WITH recent AS (" + window_sql + "), " + checked_sql
+            + " SELECT id, sender_name, effective_ts, quote_ref, message_id, message_type,"
+            " rendered, direction, recalled_at, (SELECT COUNT(*) FROM recent) AS window_count"
+            " FROM checked WHERE instr(rendered, ?) > 0"
+            " ORDER BY effective_ts DESC, id DESC"
+        )
+        with self._lock:
+            rows = self._conn.execute(
+                sql, (group_ref, since, until, limit + 1, limit, needle)
+            ).fetchall()
+            truncated = bool(rows and int(rows[0][9] or 0) > limit)
+            if not rows:
+                ids = self._conn.execute(
+                    "SELECT id FROM raw_messages " + base_where + order + " LIMIT ?",
+                    (group_ref, since, until, limit + 1),
+                ).fetchall()
+                truncated = len(ids) > limit
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            out.append({
+                "row_id": row[0],
+                "sender_name": str(row[1] or ""),
+                "at": float(row[2] or 0.0),
+                "quote_ref": str(row[3] or ""),
+                "message_id": str(row[4] or ""),
+                "message_type": int(row[5] or 0),
+                "rendered": str(row[6] or ""),
+                "direction": str(row[7] or DIRECTION_IN),
+                "recalled_at": float(row[8] or 0.0),
+            })
+        return {"rows": out[:limit], "truncated": truncated, "reason": ""}
+
     def _find_by_content(
-        self, group_ref: str, needle: str, not_after: float
+        self,
+        group_ref: str,
+        needle: str,
+        not_after: float,
+        include_recalled: bool = False,
     ) -> list[dict[str, Any]]:
         #: ⚠️ 用 ``instr`` 而不是 ``LIKE``：正文里可能有 ``%`` / ``_``，
         #: 拼 LIKE 就得转义，转义写错会**静默少匹配**（本项目最忌讳的那种错）。
@@ -555,13 +666,14 @@ class RawMessageMixin:
         #: 下次反查照样命中它，于是一条**已经撤掉的消息**让"多条"永远散不开：
         #: 用户看到的是"我按提示确认了，它又说匹配到多条"。
         #: 这里排除它，是因为它**已经不是可选目标**了（撤回过的东西再撤一次只会被平台拒）。
+        recalled_clause = "" if include_recalled else " AND recalled_at = 0"
         sql = (
             "SELECT id, sender_name, message_ts, ts, quote_ref, message_id, message_type,"
-            " rendered, direction FROM raw_messages"
+            " rendered, direction, recalled_at FROM raw_messages"
             " WHERE group_ref = ? AND message_ts <= ? AND message_id <> ''"
-            " AND recalled_at = 0"
-            " AND instr(rendered, ?) > 0"
-            " ORDER BY message_ts DESC LIMIT ?"
+            + recalled_clause
+            + " AND instr(rendered, ?) > 0"
+            " ORDER BY message_ts DESC, id DESC LIMIT ?"
         )
         with self._lock:
             rows = self._conn.execute(
@@ -578,6 +690,7 @@ class RawMessageMixin:
                 "message_type": int(row[6] or 0),
                 "rendered": str(row[7] or ""),
                 "direction": str(row[8] or DIRECTION_IN),
+                "recalled_at": float(row[9] or 0.0),
             })
         return out
 

@@ -1227,6 +1227,24 @@
         "description": "【原始消息留痕】数据库最多保留多少条原始消息，超出从最旧开始删。",
         "hint": "为什么除按天清理外还要卡条数：消息量与群活跃度成正比、无法预估 —— 一个热闹的群一天能顶一个清净群一个月。条数是最后一道兜底。"
       },
+      "quote_lookup_window_hours": {
+        "type": "int",
+        "default": 72,
+        "min": 1,
+        "recommend_max": 720,
+        "group": "存储与运维",
+        "description": "【引用反查】按被引用正文或图片文件名回查本地消息时，只查看最近多少小时内的记录。",
+        "hint": "QQ 的引用标识可能和原消息自己的标识不同，因此需要正文回查。调大能查到更旧的消息，但会增加数据库读取范围。"
+      },
+      "quote_lookup_max_messages": {
+        "type": "int",
+        "default": 1000,
+        "min": 50,
+        "recommend_max": 5000,
+        "group": "存储与运维",
+        "description": "【引用反查】在时间范围内最多检查最近多少条群消息。",
+        "hint": "与时间范围同时生效，用于限制大群内的数据库开销。范围外的消息不会参与匹配，请按群活跃度调整。"
+      },
       "raw_archive_mail": {
         "type": "bool",
         "default": true,

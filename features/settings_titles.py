@@ -135,6 +135,8 @@ KEY_TITLES: Mapping[str, str] = {
     "members_max_rows": "群成员名录容量上限",
     "raw_archive_max_kb": "单条原始记录体积上限（KB）",
     "raw_archive_max_rows": "原始记录总条数上限",
+    "quote_lookup_window_hours": "引用反查时间范围（小时）",
+    "quote_lookup_max_messages": "引用反查最多检查消息数",
     "raw_archive_mail_max_kb": "原始记录邮件附件体积上限（KB）",
     # 顶层「原始消息留痕」开关（与上面几个高级上限同属"原始记录"这一组）。
     "raw_archive_enable": "原始消息留痕",
