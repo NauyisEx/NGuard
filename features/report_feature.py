@@ -15,8 +15,11 @@ from core import keys, stage_budgets
 from core.commands import CommandContext, CommandResult
 from core.features import FeatureContext, FeatureSpec
 from core.log import get_logger
+from core.models import ActionKind
+from core.quoted_locator import quoted_locator_texts
 from core.validator import Limits
 from features.quoted_lookup import LOOKUP_STABILITY_REASON
+from features.report_batch import report_batch_limits
 from features.report_review import ReportReviewer
 
 _log = get_logger()
@@ -46,6 +49,8 @@ class ReportCommand:
         "把被引用消息交给大模型判定；判定违规后按本群勾选的动作处置，并在群内简要反馈是否处置成功。\n"
         "必须引用本机器人已经见过并保存在本机原始记录中的消息；没有引用、引用缺少可定位"
         "标识、记录不存在、消息已撤回或不是群成员消息时，不会猜测目标，也不会执行处置。\n"
+        "被举报消息的发送者是管理员或在本群免审名单中时，会明确提示不能举报，不调用大模型"
+        "或执行处置；重复内容只处理筛选后的有效消息与发送者。\n"
     )
     examples = (
         "群守卫举报",
@@ -73,11 +78,22 @@ class ReportCommand:
             floor=8.0,
             candidates=stage_budgets.judge_candidates(policy),
         )
-        actions = stage_budgets.accumulated_actions_budget(
-            settings,
-            tuple(getattr(policy, "actions", ()) or ()),
-            floor=10.0,
+        configured_actions = tuple(getattr(policy, "actions", ()) or ())
+        same_limit, multi_limit = report_batch_limits(policy)
+        max_targets = max(1, max(same_limit, multi_limit) - 1)
+        max_senders = max(1, min(max_targets, multi_limit - 1))
+        actions = 0.0
+        if ActionKind.RECALL in configured_actions:
+            actions += stage_budgets.action_budget(
+                settings, ActionKind.RECALL, floor=10.0
+            ) * max_targets
+        sender_actions = tuple(
+            kind for kind in configured_actions if kind is not ActionKind.RECALL
         )
+        if sender_actions:
+            actions += stage_budgets.accumulated_actions_budget(
+                settings, sender_actions, floor=10.0
+            ) * max_senders
         limits = Limits.from_settings(settings)
         attachments = max(0, min(50, int(getattr(limits, "max_attachments", 12))))
         hash_count = int(getattr(policy, "image_hash_max", 0) or 0) if bool(
@@ -141,7 +157,8 @@ class ReportCommand:
             "undecided", "target_not_found", "target_unavailable",
             "target_not_reportable", "already_recalled", "group_unbound",
             "review_disabled", "target_ambiguous", "lookup_window_exhausted",
-            "archive_disabled", "unlocatable_quote",
+            "archive_disabled", "unlocatable_quote", "target_admin",
+            "target_exempt_user", "target_protected",
         }:
             self._recent.pop(key, None)
         return CommandResult(
@@ -157,12 +174,10 @@ class ReportCommand:
         quote_ref = str(getattr(envelope, "quoted_message_id", "") or "").strip()
         token = quote_ref
         if not token:
-            quoted_text = str(
-                getattr(envelope, "quoted_target_text", "") or ""
-            ).strip()
-            if not quoted_text:
+            locators = quoted_locator_texts(envelope)
+            if not locators:
                 return None
-            token = "content:" + quoted_text
+            token = "locators:" + "\x1f".join(locators)
         return (str(getattr(envelope, "group_ref", "") or ""), token)
 
 

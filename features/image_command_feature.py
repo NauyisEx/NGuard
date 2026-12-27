@@ -30,6 +30,7 @@ from core.commands import CommandContext, argument_tokens
 from core.features import FeatureContext, FeatureSpec
 from core.log import get_logger
 from core.models import AttachmentKind
+from features.quoted_image import resolve_quoted_image_url
 from features.quoted_lookup import LOOKUP_STABILITY_REASON
 from features.recent_images import RecentImageCache
 from infra.media import sha256_hex
@@ -186,9 +187,10 @@ class ImageBlacklistCommand:
     lookup_may_be_unstable = True
     lookup_warning = (
         LOOKUP_STABILITY_REASON
-        + " 本命令的引用图片路径还依赖内存中的最近带图消息缓存；插件重启、缓存"
-        "达到 256 条上限或超过 10 分钟有效期后，原图片指纹会被淘汰。直接把图片和"
-        "命令放在同一条消息中发送时使用当前附件，不依赖引用反查，稳定性更高。"
+        + " 结构化引用元素自带图片地址时会直接下载该附件；引用事件只有文本或文件名时，"
+        "才依赖内存中的最近带图消息缓存或本地有界回查。插件重启、缓存达到 256 条"
+        "上限或超过 10 分钟有效期后，缓存中的图片指纹会被淘汰。直接把图片和命令放"
+        "在同一条消息中发送时使用当前附件，不依赖引用反查，稳定性更高。"
     )
 
     async def run(self, ctx: CommandContext) -> str:
@@ -249,6 +251,33 @@ class ImageBlacklistCommand:
                 _drop_cached(ctx, group_ref)
             return reply
 
+        # 结构化引用会直接带回被引用图片 URL；它属于本次引用目标，不依赖
+        # 可能不一致的 REFIDX 或插件重启后已清空的内存缓存。
+        quoted_images = [
+            item
+            for item in (getattr(ctx.envelope, "quoted_target_attachments", ()) or ())
+            if item.kind == AttachmentKind.IMAGE and item.url
+        ]
+        if quoted_images:
+            return await self._blacklist_url(
+                ctx, service, quoted_images[0].url, group_ref, source="引用的图片"
+            )
+
+        url, reason = await resolve_quoted_image_url(ctx, group_ref)
+        if url:
+            return await self._blacklist_url(
+                ctx, service, url, group_ref, source="引用的图片"
+            )
+        if reason == "ambiguous":
+            return (
+                "引用的图片在本地存在多条相同记录，无法确认目标，本次未拉黑。\n"
+                "请把图片和「群守卫拉黑图片」放在同一条消息中发送。"
+            )
+        if reason == "exhausted":
+            return (
+                "在配置的反查范围内未找到被引用的图片，本次未拉黑。\n"
+                "请把图片和「群守卫拉黑图片」放在同一条消息中发送。"
+            )
         return _QUOTED_GUIDANCE
 
     def _from_quoted(self, ctx: CommandContext, group_ref: str) -> tuple[str, str] | None:
@@ -285,7 +314,13 @@ class ImageBlacklistCommand:
         return (str(found), "")
 
     async def _blacklist_url(
-        self, ctx: CommandContext, service: Any, url: str, group_ref: str
+        self,
+        ctx: CommandContext,
+        service: Any,
+        url: str,
+        group_ref: str,
+        *,
+        source: str = "本条消息的图片",
     ) -> str:
         fetcher = ctx.services.get("media")
         if fetcher is None:
@@ -305,7 +340,7 @@ class ImageBlacklistCommand:
         raw = bytes(result.data)
         reply, in_list = await self._write(
             ctx, service, sha256_hex(raw), group_ref,
-            source="本条消息的图片", phash=_phash_of(raw),
+            source=source, phash=_phash_of(raw),
         )
         if in_list:
             _drop_cached(ctx, group_ref)

@@ -63,6 +63,9 @@ MATERIAL_RAW_PAYLOAD = "raw_payload_text"
 MATERIAL_RAW_RENDERED = "raw_rendered_text"
 """**未截断**的送审全文（含聊天记录摊平结果）。"""
 
+#: 一次群成员举报聚合出的全部有效目标消息，供群警告与邮件通知合并展示。
+MATERIAL_REPORT_BATCH_ENVELOPES = "report_batch_envelopes"
+
 
 @dataclass(frozen=True)
 class ReviewContext:

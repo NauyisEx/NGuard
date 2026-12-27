@@ -11,7 +11,7 @@ from typing import Any, Mapping, Sequence
 
 from . import stage_budgets
 from .actions.base import ActionContext
-from .context import MATERIAL_WL_PREEMPT
+from .context import MATERIAL_REPORT_BATCH_ENVELOPES, MATERIAL_WL_PREEMPT
 from .decision import (
     table_decision,
     mute_seconds_for_decision,
@@ -221,6 +221,9 @@ class PreemptStage(ActStage):
             recall_targets=tuple(context.recall_targets),
             materials=dict(context.materials),
             store=self._store,
+            batch_envelopes=tuple(
+                context.materials.get(MATERIAL_REPORT_BATCH_ENVELOPES) or ()
+            ),
         )
 
         notes: list[str] = []

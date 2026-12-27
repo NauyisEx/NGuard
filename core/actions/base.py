@@ -69,6 +69,9 @@ class ActionContext:
     #: 允许为 ``None``（单测/直连场景），此时动作照常返回结果、**只是不留痕**。
     store: Any = None
 
+    #: 成员举报聚合处理时的全部有效目标消息，供群警告与邮件通知一次性汇总。
+    batch_envelopes: tuple[MessageEnvelope, ...] = field(default_factory=tuple)
+
     @property
     def group_ref(self) -> str:
         return self.envelope.group_ref

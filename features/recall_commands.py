@@ -44,6 +44,7 @@ from core.collect_quote import QK_OPAQUE, quote_ref_fingerprint
 from core.commands import CommandContext
 from core.log import get_logger
 from core.models import CODE_EXPIRED
+from core.quoted_locator import quoted_locator_texts
 from features.moderation_common import (
     RECALL_CODE_HINT,
     failure_text,
@@ -282,11 +283,17 @@ class RecallQuotedCommand:
             return "撤回失败：内部错误，请检查插件日志。"
 
     async def _candidates_by_content(
-        self, ctx: CommandContext, store: Any, group: str, text: str
+        self,
+        ctx: CommandContext,
+        store: Any,
+        group: str,
+        text: str,
+        extra_texts: tuple[str, ...] = (),
     ) -> tuple[list[Any], bool]:
-        """按正文反查候选；唯一命中的安全约束由调用方执行。"""
+        """按正文与引用附件文件名反查候选；唯一命中约束由调用方执行。"""
         return await _lookup_candidates_by_content(
-            ctx, store, group, text, scope="群守卫撤回"
+            ctx, store, group, text, extra_texts=extra_texts,
+            scope="群守卫撤回",
         )
 
     async def _run(self, ctx: CommandContext) -> str:
@@ -301,13 +308,15 @@ class RecallQuotedCommand:
         #: 被引用那条的**正文**（用于退路反查，见下）。
         #: 用**验证层算好的**那一个（优先级：msg_elements 两形态 ＞ parallel_message）。
         #: 命令层不再自己推一遍 —— '同一个值两条路径' 今天已经栽过一次（识别层/执行层）。
-        quoted_text = str(getattr(ctx.envelope, "quoted_target_text", "") or "")
+        locators = quoted_locator_texts(ctx.envelope)
+        quoted_text = locators[0] if locators else ""
+        extra_texts = locators[1:]
 
         #: ★ **"压根没引用"要先判**（2026-10-13 回归修复）：
         #: 这条早退必须在"存储是否就绪"之前 —— 否则用户只是没引用消息，却被告知
         #: 「存储未就绪」（与他做的事毫无关系）。既有测试 `e2e_moderation_commands.py`
         #: 当场抓住了这个回归：**归因错误 + 指令错误**比"没功能"更糟。
-        if not quoted and not quoted_text and kind != QK_OPAQUE and not _is_confirm(ctx):
+        if not quoted and not locators and kind != QK_OPAQUE and not _is_confirm(ctx):
             return _NO_QUOTE_HINT
 
         sender = str(getattr(ctx.envelope, "sender_ref", "") or "")
@@ -371,10 +380,10 @@ class RecallQuotedCommand:
         #: 0 条 / 候选被上限截断 ⇒ 如实说清楚、给下一步。
         #: 绝不"挑最近那条静默撤掉" —— **撤错（删掉别人正常的话）比撤不了严重得多**。
         tried_by_content = False
-        if row is None and quoted_text:
+        if row is None and locators:
             tried_by_content = True
             candidates, saturated = await self._candidates_by_content(
-                ctx, store, group, quoted_text
+                ctx, store, group, quoted_text, extra_texts
             )
             if len(candidates) == 1:
                 #: 配置的时间与消息数构成有界反查范围。总消息量超过上限只代表

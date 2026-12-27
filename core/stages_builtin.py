@@ -32,6 +32,7 @@ from .context import (
     MATERIAL_AUDIT_INCOMPLETE,
     MATERIAL_RAW_PAYLOAD,
     MATERIAL_RAW_RENDERED,
+    MATERIAL_REPORT_BATCH_ENVELOPES,
     MATERIAL_WL_PREEMPT,
     ReviewContext,
 )
@@ -526,6 +527,9 @@ class ActStage:
             materials=dict(context.materials),
             # 存储端口：撤回动作要写"已撤回"留痕（否则「按正文反查」还会命中已撤消息）。
             store=self._store,
+            batch_envelopes=tuple(
+                context.materials.get(MATERIAL_REPORT_BATCH_ENVELOPES) or ()
+            ),
         )
 
         wanted = set(decision.actions)
@@ -569,7 +573,7 @@ class ActStage:
                 wanted.discard(ActionKind.MUTE)
                 suppressed_mute = True
 
-        results: list[ActionResult] = []
+        results: list[ActionResult] = list(context.action_results)
         for action in self._ordered_actions():
             if action.kind not in wanted:
                 continue

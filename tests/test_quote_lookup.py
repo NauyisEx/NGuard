@@ -334,7 +334,13 @@ class QuoteLookupTests(unittest.IsolatedAsyncioTestCase):
         await self._add_target(message_id="same-2", content="内容完全一样", quote_ref="REFIDX_b_0002")
         rule = FakeRule(RuleResult.violation("llm", severity=8, category="辱骂"))
         result = await ReportCommand(rules=FakeRules(rule)).run(
-            self._context(quoted_text="内容完全一样")
+            self._context(
+                quoted_text="内容完全一样",
+                policy=report_policy(
+                    report_same_sender_limit=2,
+                    report_multi_sender_limit=2,
+                ),
+            )
         )
         self.assertEqual(result.code, "report_target_ambiguous")
         self.assertEqual(rule.calls, 0)

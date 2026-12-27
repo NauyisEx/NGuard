@@ -176,6 +176,13 @@ async def archive_message(
                 "audit_max_chars": int(
                     getattr(policy, "collect_max_audit_chars", 0) or 0
                 ),
+                # 成员身份用于举报资格复核；即使原始 payload 被裁剪也能读取。
+                "role": str(
+                    getattr(getattr(envelope, "role", None), "value",
+                            getattr(envelope, "role", "") or "")
+                    or ""
+                ),
+                "role_source": str(getattr(envelope, "role_source", "") or ""),
                 "raw_available": raw_payload is not None,
             }, skip_reason),
             max_payload_chars=max_chars,

@@ -607,19 +607,20 @@ class RawMessageMixin:
         )
         order = f" ORDER BY {effective} DESC, id DESC"
         window_sql = (
-            "SELECT id, sender_name, quote_ref, message_id, message_type, rendered,"
+            "SELECT id, sender_ref, sender_name, quote_ref, message_id, message_type, rendered,"
             f" direction, recalled_at, {effective} AS effective_ts"
             " FROM raw_messages " + base_where + order + " LIMIT ?"
         )
         checked_sql = (
-            "checked AS (SELECT id, sender_name, effective_ts, quote_ref, message_id,"
+            "checked AS (SELECT id, sender_ref, sender_name, effective_ts, quote_ref, message_id,"
             " message_type, rendered, direction, recalled_at FROM recent"
             " ORDER BY effective_ts DESC, id DESC LIMIT ?)"
         )
         sql = (
             "WITH recent AS (" + window_sql + "), " + checked_sql
-            + " SELECT id, sender_name, effective_ts, quote_ref, message_id, message_type,"
-            " rendered, direction, recalled_at, (SELECT COUNT(*) FROM recent) AS window_count"
+            + " SELECT id, sender_ref, sender_name, effective_ts, quote_ref, message_id,"
+            " message_type, rendered, direction, recalled_at,"
+            " (SELECT COUNT(*) FROM recent) AS window_count"
             " FROM checked WHERE instr(rendered, ?) > 0"
             " ORDER BY effective_ts DESC, id DESC"
         )
@@ -627,7 +628,7 @@ class RawMessageMixin:
             rows = self._conn.execute(
                 sql, (group_ref, since, until, limit + 1, limit, needle)
             ).fetchall()
-            truncated = bool(rows and int(rows[0][9] or 0) > limit)
+            truncated = bool(rows and int(rows[0][10] or 0) > limit)
             if not rows:
                 ids = self._conn.execute(
                     "SELECT id FROM raw_messages " + base_where + order + " LIMIT ?",
@@ -638,14 +639,15 @@ class RawMessageMixin:
         for row in rows:
             out.append({
                 "row_id": row[0],
-                "sender_name": str(row[1] or ""),
-                "at": float(row[2] or 0.0),
-                "quote_ref": str(row[3] or ""),
-                "message_id": str(row[4] or ""),
-                "message_type": int(row[5] or 0),
-                "rendered": str(row[6] or ""),
-                "direction": str(row[7] or DIRECTION_IN),
-                "recalled_at": float(row[8] or 0.0),
+                "sender_ref": str(row[1] or ""),
+                "sender_name": str(row[2] or ""),
+                "at": float(row[3] or 0.0),
+                "quote_ref": str(row[4] or ""),
+                "message_id": str(row[5] or ""),
+                "message_type": int(row[6] or 0),
+                "rendered": str(row[7] or ""),
+                "direction": str(row[8] or DIRECTION_IN),
+                "recalled_at": float(row[9] or 0.0),
             })
         return {"rows": out[:limit], "truncated": truncated, "reason": ""}
 

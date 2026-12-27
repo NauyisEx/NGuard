@@ -56,6 +56,14 @@ FIELD_SPECS: Mapping[str, tuple[Any, str]] = {
     "review_schedule_start": (_parse_time, "每日审核开始时间（HH:MM）"),
     "review_schedule_end": (_parse_time, "每日审核结束时间（HH:MM）"),
     "allow_member_report": (_parse_bool, "允许群成员举报"),
+    "report_same_sender_limit": (
+        _make_int(2, 200),
+        "举报场景：同一发送者重复消息阈值",
+    ),
+    "report_multi_sender_limit": (
+        _make_int(2, 100),
+        "举报场景：多人重复消息阈值",
+    ),
     "judge_system_prompt": (_parse_text, "本群判定提示词（随消息一起交给大模型）"),
     "judge_provider_id": (_parse_text, "本群判定模型（留空用插件级默认）"),
     # 专用审图模型：**只在消息带图时**启用。用户可以因此把主模型换成更便宜的，
@@ -127,12 +135,31 @@ FIELD_SPECS: Mapping[str, tuple[Any, str]] = {
 #: kind：``bool`` 开关 / ``text`` 文本（``multiline`` 是它的多行变体，出面时归一）/
 #: ``int`` 数字 / ``choice`` 下拉（附带可选项）/
 #: ``multi`` 勾选框组 / ``provider`` 运行期模型下拉。
+#: 群配置字段的常驻详细说明（面板在输入控件下方直接显示）。
+FIELD_DESCRIPTIONS: Mapping[str, str] = {
+    "report_same_sender_limit": (
+        "仅用于群成员引用消息并发送「群守卫举报」时的重复内容聚合处理，"
+        "不用于自动审核、词表、图片黑名单或「群守卫撤回」。系统会先排除管理员、"
+        "免审成员、已撤回消息和机器人消息，再统计剩余有效消息。只有全部有效消息"
+        "都来自同一发送者，且有效消息总数严格小于该值时才批量执行本群配置的动作。"
+    ),
+    "report_multi_sender_limit": (
+        "仅用于群成员引用消息并发送「群守卫举报」时的多人重复内容聚合处理，"
+        "不用于自动审核、词表、图片黑名单或「群守卫撤回」。系统会先排除管理员、"
+        "免审成员、已撤回消息和机器人消息，再统计剩余有效消息。当有效消息来自"
+        "两个及以上发送者（例如同一人的多个账号）且总数严格小于该值时才批量处理。"
+        "只有一个有效发送者时使用「同一发送者重复消息阈值」。"
+    ),
+}
+
 FIELD_KINDS: Mapping[str, tuple[str, tuple[str, ...]]] = {
     "review_enabled": ("bool", ()),
     "review_schedule_enabled": ("bool", ()),
     "review_schedule_start": ("time", ()),
     "review_schedule_end": ("time", ()),
     "allow_member_report": ("bool", ()),
+    "report_same_sender_limit": ("int", ()),
+    "report_multi_sender_limit": ("int", ()),
     "judge_system_prompt": ("multiline", ()),
     "judge_provider_id": ("provider", ()),
     "vision_provider_id": ("provider", ()),
@@ -237,6 +264,8 @@ PRIMARY_FIELDS: tuple[str, ...] = (
     "review_schedule_start",
     "review_schedule_end",
     "allow_member_report",
+    "report_same_sender_limit",
+    "report_multi_sender_limit",
     "judge_system_prompt",
     "judge_provider_id",
     "judge_fallback_providers",
@@ -318,6 +347,7 @@ def _panel_fields(name: str, label: str, value: str, default: Any) -> dict[str, 
         "min": low,
         "max": high,
         "default": default,
+        "description": FIELD_DESCRIPTIONS.get(name, ""),
         "primary": primary,
         # 高级项要能按主题分组展开 —— 基础项没有分组（section 为空串）。
         "advanced": not primary,

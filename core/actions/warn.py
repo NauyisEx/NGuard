@@ -32,6 +32,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from typing import Mapping
 
 from .. import keys
@@ -43,9 +44,13 @@ from ..models import (
     CODE_SKIPPED,
     ActionKind,
     ActionResult,
+    MessageEnvelope,
 )
 from ..ports import CAP_SEND_GROUP
 from .base import ActionContext
+
+#: 聚合群警告的安全长度上限。超过时只保留能放下的成员说明并注明剩余人数。
+MAX_BATCH_WARNING_CHARS = 1800
 
 DEFAULT_TEMPLATE = (
     "已处理 {nick} 的违规发言（{category}，严重度 {severity}）。"
@@ -68,7 +73,7 @@ class WarnAction:
             )
 
         template = _template(ctx)
-        text = render_template(template, ctx)
+        text = _render_warning(template, ctx)
         if not text:
             return ActionResult.skip(self.name, CODE_SKIPPED, "提醒文案为空")
 
@@ -94,6 +99,57 @@ class WarnAction:
         return ActionResult(
             step=self.name, ok=result.ok, code=result.code, detail=result.detail
         )
+
+
+def _distinct_batch_senders(ctx: ActionContext) -> tuple[MessageEnvelope, ...]:
+    """按发送者去重并保持目标顺序，供聚合群警告逐人渲染。"""
+    batch = tuple(getattr(ctx, "batch_envelopes", ()) or ())
+    if len(batch) <= 1:
+        return ()
+    seen: set[tuple[str, str, str]] = set()
+    out: list[MessageEnvelope] = []
+    for envelope in batch:
+        key = (
+            str(getattr(envelope, "platform_id", "") or ""),
+            str(getattr(envelope, "group_ref", "") or ""),
+            str(getattr(envelope, "sender_ref", "") or ""),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(envelope)
+    return tuple(out)
+
+
+def _render_warning(template: object, ctx: ActionContext) -> str:
+    """单个目标沿用原文案。多人重复举报合并为一条群消息。"""
+    senders = _distinct_batch_senders(ctx)
+    if len(senders) <= 1:
+        return render_template(template, ctx)
+    parts: list[str] = []
+    for envelope in senders:
+        per_sender = replace(ctx, envelope=envelope, batch_envelopes=())
+        rendered = render_template(template, per_sender)
+        if rendered and rendered not in parts:
+            parts.append(rendered)
+    if not parts:
+        return ""
+    full = "\n".join(parts)
+    if len(full) <= MAX_BATCH_WARNING_CHARS:
+        return full
+    reserve = 48
+    kept: list[str] = []
+    used = 0
+    omitted = 0
+    for index, part in enumerate(parts):
+        if used + len(part) + 1 > MAX_BATCH_WARNING_CHARS - reserve:
+            omitted = len(parts) - index
+            break
+        kept.append(part)
+        used += len(part) + 1
+    if omitted:
+        kept.append(f"…另有 {omitted} 位成员存在同类违规，完整清单见使用审计。")
+    return "\n".join(kept)
 
 
 def render_template(template: object, ctx: ActionContext) -> str:

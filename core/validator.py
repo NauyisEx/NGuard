@@ -408,6 +408,11 @@ def validate_inbound(
     quoted_target_text = quoted_own_text(quoted_texts) or quoted_text_from_nodes(
         getattr(raw, "raw_data", None)
     )
+    from .quoted_locator import quoted_target_attachments
+
+    quoted_attachments = quoted_target_attachments(
+        raw.msg_elements, max_items=limits.max_attachments
+    )
 
     return MessageEnvelope(
         platform=platform,
@@ -443,6 +448,7 @@ def validate_inbound(
         quoted_message_id=quoted_ref,
         quoted_ref_kind=quoted_kind,
         quoted_target_text=quoted_target_text,
+        quoted_target_attachments=quoted_attachments,
         # 「本条消息自己的可引用 ID」（``REFIDX_…``）—— 与上面那个**不同**：
         # 这个说的是"别人要引用**我**时该用哪个值"。它同样来自平台事件，
         # 同样过唯一的那套白名单（``clean_quote_ref``，按实测字符集）。

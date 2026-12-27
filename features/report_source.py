@@ -8,13 +8,16 @@ import re
 from dataclasses import dataclass, replace
 from typing import Any, Mapping, Sequence
 
+from adapters.qq_role import role_from_raw_data
 from core import keys
 from core.collect_quote import QK_OPAQUE, QK_REFIDX, own_text_of
+from core.commands import is_admin
 from core.errors import ValidationFailed
 from core.log import get_logger
-from core.models import MessageEnvelope, RawInbound
+from core.models import MessageEnvelope, RawInbound, Role, ROLE_SOURCE_QQ_GROUP_MESSAGE
 from core.policy import EffectivePolicy
-from core.validator import Limits, validate_inbound
+from core.quoted_locator import quoted_locator_texts
+from core.validator import Limits, normalize_role, validate_inbound
 from infra.groupref import binding_state
 from features.report_lookup import find_report_target
 from features.report_types import ReportOutcome, outcome
@@ -38,6 +41,17 @@ class ReportTarget:
 
     envelope: MessageEnvelope
     payload: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class ReportLookupPlan:
+    """举报入口前置校验得到的存储与反查参数。"""
+
+    store: Any
+    finder: Any
+    quote_ref: str
+    quoted_text: str
+    extra_texts: tuple[str, ...]
 
 
 def decode_stored(value: Any) -> Mapping[str, Any]:
@@ -103,6 +117,11 @@ def _base_raw(
         # 这里只取本条消息自己的正文，避免把同一段引用内容拼两遍。
         fallback = own_text_of(rendered) if payload else rendered
         text = _fallback_text(fallback, attachments)
+    role = role_from_raw_data(payload) if payload else None
+    role_source = ROLE_SOURCE_QQ_GROUP_MESSAGE if role else None
+    if role is None and extra:
+        role = extra.get("role")
+        role_source = extra.get("role_source")
     return RawInbound(
         platform=row.get("platform"),
         platform_id=row.get("platform_id"),
@@ -112,6 +131,8 @@ def _base_raw(
         message_id=row.get("message_id"),
         text=text,
         timestamp=row.get("message_ts") or row.get("ts"),
+        role=role,
+        role_source=role_source,
         message_type=payload.get("message_type", row.get("message_type")),
         attachments=attachments,
         ark_data=payload.get("ark_data"),
@@ -120,6 +141,56 @@ def _base_raw(
         quote_ref=payload.get("quote_ref") or row.get("quote_ref"),
         raw_data=payload if payload else None,
     )
+
+
+async def _with_current_admin_role(store: Any, target: MessageEnvelope) -> MessageEnvelope:
+    """归档报文没有角色时，用成员名录的最近平台角色补足管理员判断。"""
+    if target.role in (Role.OWNER, Role.ADMIN):
+        return target
+    getter = getattr(store, "get_group_members", None)
+    if not callable(getter):
+        return target
+    try:
+        records = await getter([target.sender_ref], group_ref=target.group_ref)
+    except Exception as exc:
+        _log.warning(
+            "[N-Guard] 检查被举报成员当前群角色失败（%s）", type(exc).__name__
+        )
+        return target
+    for record in records or ():
+        if not isinstance(record, Mapping):
+            continue
+        if str(record.get("platform_id") or "") != target.platform_id:
+            continue
+        role = normalize_role(record.get("last_role"))
+        if role in (Role.OWNER, Role.ADMIN):
+            return replace(target, role=role)
+    return target
+
+
+def _target_identity_denial(
+    target: MessageEnvelope,
+    policy: EffectivePolicy,
+    settings: Any,
+) -> ReportOutcome | None:
+    """管理员与免审用户的消息不允许通过成员举报入口处置。"""
+    if is_admin(target, settings, policy):
+        return outcome(
+            "target_admin", "skipped", "report_target_admin",
+            "被举报消息的发送者是管理员，不能举报。",
+            target_message_id=target.message_id,
+        )
+    raw_exempt = getattr(policy, "exempt_users", ()) or ()
+    if isinstance(raw_exempt, str):
+        raw_exempt = (raw_exempt,)
+    exempt = {str(item).strip() for item in raw_exempt if str(item).strip()}
+    if target.sender_ref in exempt:
+        return outcome(
+            "target_exempt_user", "skipped", "report_target_exempt_user",
+            "被举报消息的发送者在免审名单中，不能举报。",
+            target_message_id=target.message_id,
+        )
+    return None
 
 
 def report_policy(policy: EffectivePolicy) -> EffectivePolicy:
@@ -156,18 +227,16 @@ def platform_for_report(
     return None
 
 
-async def resolve_report_target(
+async def prepare_report_lookup(
     ctx: Any, services: Mapping[str, Any]
-) -> tuple[ReportTarget | None, ReportOutcome | None]:
+) -> tuple[ReportLookupPlan | None, ReportOutcome | None]:
+    """统一执行举报开关、审核总开关、绑定与存储/反查能力检查。"""
     envelope = ctx.envelope
     if not getattr(ctx.policy, "allow_member_report", False):
         return None, outcome(
             "disabled", "skipped", "report_disabled",
             "本群未开启群成员举报。",
         )
-    # review_enabled=False 有两种来源：本群审核总开关关闭，或定时审核当前暂停。
-    # 后者仍允许成员人工举报；只有总开关关闭时必须明确拒绝，不能进入动作链后
-    # 再退回一条含糊的“处置未完成”。
     if (
         not bool(getattr(ctx.policy, "review_enabled", True))
         and bool(getattr(ctx.policy, "review_schedule_active", True))
@@ -185,14 +254,16 @@ async def resolve_report_target(
 
     quote_ref = str(getattr(envelope, "quoted_message_id", "") or "").strip()
     quote_kind = str(getattr(envelope, "quoted_ref_kind", "") or "")
-    quoted_text = str(getattr(envelope, "quoted_target_text", "") or "").strip()
+    locator_texts = quoted_locator_texts(envelope)
+    quoted_text = locator_texts[0] if locator_texts else ""
+    extra_texts = locator_texts[1:]
     has_quote = bool(
         quote_ref
-        or quoted_text
+        or locator_texts
         or quote_kind in (QK_REFIDX, QK_OPAQUE)
         or getattr(envelope, "quoted", ())
     )
-    if not quote_ref and not quoted_text:
+    if not quote_ref and not locator_texts:
         if has_quote:
             return None, outcome(
                 "unlocatable_quote", "skipped", "report_quote_unlocatable",
@@ -213,26 +284,25 @@ async def resolve_report_target(
         callable(getattr(store, "find_quoted_message_candidates", None))
         or callable(getattr(store, "find_quoted_message_by_content", None))
     )
-    if not (quote_ref and callable(finder)) and not (quoted_text and content_lookup):
+    if not (quote_ref and callable(finder)) and not (locator_texts and content_lookup):
         return None, outcome(
             "target_unavailable", "failed", "report_store_unsupported",
             "存储不支持核对引用消息，本次未处理。",
         )
-    found, failure, _match_method = await find_report_target(
-        ctx,
-        store,
-        finder,
-        group=str(envelope.group_ref or ""),
+    return ReportLookupPlan(
+        store=store,
+        finder=finder,
         quote_ref=quote_ref,
         quoted_text=quoted_text,
-    )
-    if failure is not None:
-        return None, failure
-    if not isinstance(found, Mapping):
-        return None, outcome(
-            "target_not_found", "skipped", "report_target_not_found",
-            "未找到被举报消息的记录，本次未处理。",
-        )
+        extra_texts=extra_texts,
+    ), None
+
+
+async def restore_report_target(
+    ctx: Any, store: Any, found: Mapping[str, Any]
+) -> tuple[ReportTarget | None, ReportOutcome | None]:
+    """把一条反查候选恢复为通过零信任校验且允许举报的目标。"""
+    envelope = ctx.envelope
     target_id = str(found.get("message_id") or "")
     if str(found.get("direction") or "in") != "in":
         return None, outcome(
@@ -262,6 +332,8 @@ async def resolve_report_target(
         )
     if (
         str(row.get("group_ref") or "") != str(envelope.group_ref or "")
+        or str(row.get("platform_id") or "") != str(envelope.platform_id or "")
+        or str(row.get("platform") or "") != str(envelope.platform or "")
         or str(row.get("direction") or "in") != "in"
     ):
         return None, outcome(
@@ -304,14 +376,47 @@ async def resolve_report_target(
             "被举报消息信息不完整，无法处理。",
             target_message_id=target.message_id,
         )
+    target = await _with_current_admin_role(store, target)
+    denied = _target_identity_denial(target, ctx.policy, ctx.settings)
+    if denied is not None:
+        return None, denied
     return ReportTarget(envelope=target, payload=payload), None
 
 
+async def resolve_report_target(
+    ctx: Any, services: Mapping[str, Any]
+) -> tuple[ReportTarget | None, ReportOutcome | None]:
+    plan, failure = await prepare_report_lookup(ctx, services)
+    if failure is not None:
+        return None, failure
+    assert plan is not None
+    found, failure, _match_method = await find_report_target(
+        ctx,
+        plan.store,
+        plan.finder,
+        group=str(ctx.envelope.group_ref or ""),
+        quote_ref=plan.quote_ref,
+        quoted_text=plan.quoted_text,
+        extra_texts=plan.extra_texts,
+    )
+    if failure is not None:
+        return None, failure
+    if not isinstance(found, Mapping):
+        return None, outcome(
+            "target_not_found", "skipped", "report_target_not_found",
+            "未找到被举报消息的记录，本次未处理。",
+        )
+    return await restore_report_target(ctx, plan.store, found)
+
+
 __all__ = [
+    "ReportLookupPlan",
     "ReportTarget",
     "decode_stored",
     "platform_for_report",
+    "prepare_report_lookup",
     "report_policy",
     "resolve_report_target",
+    "restore_report_target",
 ]
 

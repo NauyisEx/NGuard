@@ -1,8 +1,6 @@
-"""按被引用正文/图片文件名回查本地消息的共享实现。"""
-
 from __future__ import annotations
 
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from core import keys
 from core.collect_quote import normalize_own_text_for_compare, own_text_match_keys
@@ -47,27 +45,61 @@ def lookup_limits(ctx: Any) -> tuple[int, int]:
     return max(1, hours), max(50, messages)
 
 
+def _query_parts(text: Any) -> tuple[str, set[str]] | None:
+    """一个定位串拆成 ``(存储粗筛串, 精确匹配键集合)``。"""
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    match_keys = set(own_text_match_keys(raw))
+    if not match_keys:
+        return None
+    lines = [
+        line.strip()
+        for line in normalize_own_text_for_compare(raw).splitlines()
+        if line.strip()
+    ]
+    coarse = max(lines, key=len) if lines else ""
+    if not coarse:
+        return None
+    return coarse, match_keys
+
+
+def _row_identity(row: Mapping[str, Any]) -> tuple[str, Any]:
+    row_id = row.get("row_id")
+    if isinstance(row_id, int) and not isinstance(row_id, bool) and row_id > 0:
+        return "id", row_id
+    return "obj", id(row)
+
+
 async def lookup_candidates_by_content(
     ctx: Any,
     store: Any,
     group: str,
     text: str,
     *,
+    extra_texts: Sequence[str] = (),
     include_recalled: bool = False,
     scope: str = "消息",
 ) -> tuple[list[Mapping[str, Any]], bool]:
-    """按引用正文/图片文件名找候选，返回 ``(精确匹配列表, 是否达到扫描上限)``。"""
-    keys_of_text = set(own_text_match_keys(text))
-    if not keys_of_text:
+    """按引用正文及直接附件文件名找精确候选。
+
+    多个定位串都来自同一次引用元素（例如动画表情的表情码 + 图片文件名）。
+    每个串都在同一时间/数量有界窗口内粗筛，最后统一按整条消息精确过滤并去重；
+    返回 ``(候选列表, 是否达到扫描上限)``。
+    """
+    queries: list[str] = []
+    all_keys: set[str] = set()
+    for source in (text, *tuple(extra_texts or ())):
+        parts = _query_parts(source)
+        if parts is None:
+            continue
+        coarse, match_keys = parts
+        all_keys.update(match_keys)
+        if coarse not in queries:
+            queries.append(coarse)
+    if not queries or not all_keys:
         return [], False
-    lines = [
-        line.strip()
-        for line in normalize_own_text_for_compare(text).splitlines()
-        if line.strip()
-    ]
-    coarse = max(lines, key=len) if lines else ""
-    if not coarse:
-        return [], False
+
     envelope = getattr(ctx, "envelope", None)
     until = float(
         getattr(envelope, "timestamp", 0.0) or 0.0
@@ -76,56 +108,76 @@ async def lookup_candidates_by_content(
     since = max(0.0, until - hours * 3600.0)
 
     finder = getattr(store, "find_quoted_message_candidates", None)
-    if callable(finder):
-        try:
-            result = await finder(
-                group_ref=group,
-                text=coarse,
-                since=since,
-                until=until,
-                limit=max_messages,
-                include_recalled=bool(include_recalled),
-            )
-        except Exception as exc:
-            _log.warning("[N-Guard] %s按正文反查失败（%s）", scope, type(exc).__name__)
-            return [], False
-        if not isinstance(result, Mapping):
-            return [], False
-        rows = result.get("rows") if isinstance(result.get("rows"), list) else []
-        truncated = bool(result.get("truncated"))
-    else:
-        # 兼容旧存储替身：沿用旧的内容反查接口，仍受配置数量上限约束。
-        old_finder = getattr(store, "find_quoted_message_by_content", None)
-        if not callable(old_finder):
-            return [], False
-        try:
+    legacy_finder = getattr(store, "find_quoted_message_by_content", None)
+    matched: list[Mapping[str, Any]] = []
+    seen_rows: set[tuple[str, Any]] = set()
+    truncated = False
+    succeeded = 0
+
+    for coarse in queries:
+        if callable(finder):
             try:
-                rows = await old_finder(
-                    group_ref=group, text=coarse, not_after=until,
+                result = await finder(
+                    group_ref=group,
+                    text=coarse,
+                    since=since,
+                    until=until,
+                    limit=max_messages,
                     include_recalled=bool(include_recalled),
                 )
-            except TypeError:
-                rows = await old_finder(group_ref=group, text=coarse, not_after=until)
-        except Exception as exc:
-            _log.warning("[N-Guard] %s按正文反查失败（%s）", scope, type(exc).__name__)
+            except Exception as exc:
+                _log.warning(
+                    "[N-Guard] %s按正文反查失败（%s）", scope, type(exc).__name__
+                )
+                continue
+            if not isinstance(result, Mapping):
+                continue
+            succeeded += 1
+            rows = result.get("rows") if isinstance(result.get("rows"), list) else []
+            truncated = truncated or bool(result.get("truncated"))
+        elif callable(legacy_finder):
+            try:
+                try:
+                    rows = await legacy_finder(
+                        group_ref=group, text=coarse, not_after=until,
+                        include_recalled=bool(include_recalled),
+                    )
+                except TypeError:
+                    rows = await legacy_finder(
+                        group_ref=group, text=coarse, not_after=until
+                    )
+            except Exception as exc:
+                _log.warning(
+                    "[N-Guard] %s按正文反查失败（%s）", scope, type(exc).__name__
+                )
+                continue
+            succeeded += 1
+            raw_rows = list(rows or ())
+            legacy_limit = int(getattr(store, "CONTENT_LOOKUP_LIMIT", 0) or 0)
+            truncated = truncated or len(raw_rows) >= max_messages or bool(
+                legacy_limit and len(raw_rows) >= legacy_limit
+            )
+            rows = raw_rows[:max_messages]
+        else:
             return [], False
-        raw_rows = list(rows or ())
-        legacy_limit = int(getattr(store, "CONTENT_LOOKUP_LIMIT", 0) or 0)
-        truncated = len(raw_rows) >= max_messages or bool(
-            legacy_limit and len(raw_rows) >= legacy_limit
-        )
-        rows = raw_rows[:max_messages]
 
-    matched: list[Mapping[str, Any]] = []
-    for row in rows or ():
-        if not isinstance(row, Mapping):
-            continue
-        row_keys = set(own_text_match_keys(row.get("rendered")))
-        if keys_of_text & row_keys:
+        for row in rows or ():
+            if not isinstance(row, Mapping):
+                continue
+            row_keys = set(own_text_match_keys(row.get("rendered")))
+            if not (all_keys & row_keys):
+                continue
+            identity = _row_identity(row)
+            if identity in seen_rows:
+                continue
+            seen_rows.add(identity)
             matched.append(row)
+
+    if not succeeded:
+        return [], False
     if truncated:
         _log.info(
-            "[N-Guard] %s按正文反查达到配置上限（%d 条 / %d 小时），结果可能不完整",
+            "[N-Guard] %s按正文/文件名反查达到配置上限（%d 条 / %d 小时），结果可能不完整",
             scope, max_messages, hours,
         )
     return matched, truncated

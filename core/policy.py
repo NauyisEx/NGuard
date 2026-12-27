@@ -152,6 +152,11 @@ class EffectivePolicy:
     #: 放在字段序列末尾以保持旧位置参数的兼容性。
     allow_member_report: bool = False
 
+    #: 举报命中多条精确相同的有效消息时，只有总数严格小于阈值才聚合处置。
+    #: 这些阈值均为**分群配置**：同一发送者重复刷屏可放宽，多发送者更严格。
+    report_same_sender_limit: int = 100
+    report_multi_sender_limit: int = 30
+
     def rule_enabled(self, name: str, default: bool = True) -> bool:
         """按规则名回答本策略下这条规则是否启用。
 

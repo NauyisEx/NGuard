@@ -8,6 +8,7 @@ def 这里的查询属于处置前的目标确认：有界、可重试、歧义�
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
 from core import keys
@@ -20,6 +21,16 @@ _log = get_logger()
 
 REPORT_LOOKUP_RETRIES = 5
 REPORT_LOOKUP_RETRY_DELAY = 0.15
+
+
+@dataclass(frozen=True)
+class ReportLookupResult:
+    """一次目标反查的全部结构化命中。"""
+
+    rows: tuple[Mapping[str, Any], ...] = ()
+    truncated: bool = False
+    method: str = ""
+    failure: ReportOutcome | None = None
 
 
 def _dedupe_candidates(
@@ -86,7 +97,7 @@ def _classify_content_matches(
     return None, None
 
 
-async def find_report_target(
+async def find_report_candidates(
     ctx: Any,
     store: Any,
     finder: Any,
@@ -94,13 +105,14 @@ async def find_report_target(
     group: str,
     quote_ref: str,
     quoted_text: str,
-) -> tuple[Mapping[str, Any] | None, ReportOutcome | None, str]:
-    """先按平台标识查；查不到时在配置范围内按正文或文件名精确回查。
+    extra_texts: Sequence[str] = (),
+) -> ReportLookupResult:
+    """返回直接命中或正文/文件名匹配到的全部本地候选。
 
     QQ 对同一条消息给出的引用令牌可能不同于原消息落盘的令牌，因此标识未命中
     并不等于消息不存在。消息刚到达时还可能仍在异步落盘，所以无结果时做有限
-    次数重查。配置的时间与消息数是有界搜索范围；范围内唯一精确命中即可处理，
-    多条精确命中仍拒绝猜测，无命中且范围被截断时提示上限。
+    次数重查。配置的时间与消息数是有界搜索范围；范围被截断且有命中时仍把
+    候选交给上层按身份过滤与分群阈值判断。
     """
     truncated_seen = False
     for attempt in range(REPORT_LOOKUP_RETRIES):
@@ -109,42 +121,36 @@ async def find_report_target(
                 found = await finder(group_ref=group, quote_ref=quote_ref)
             except Exception as exc:
                 _log.warning("[N-Guard] 查询举报目标失败（%s）", type(exc).__name__)
-                return None, outcome(
+                return ReportLookupResult(failure=outcome(
                     "target_unavailable", "failed", "report_lookup_failed",
                     "查询被举报消息失败，本次未处理。",
-                ), ""
+                ))
             if isinstance(found, Mapping):
-                return found, None, "quote_ref"
+                return ReportLookupResult(
+                    rows=(found,), method="quote_ref"
+                )
 
-        if quoted_text:
+        if quoted_text or extra_texts:
             candidates, truncated = await lookup_candidates_by_content(
                 ctx, store, group, quoted_text,
+                extra_texts=extra_texts,
                 include_recalled=True, scope="群成员举报",
             )
             truncated_seen = truncated_seen or truncated
             unique = _dedupe_candidates(candidates)
             if unique:
-                # 配置的时间与消息数量共同定义本次有界反查范围。总消息量超过上限
-                # 只说明还有更早记录没扫描；范围内已经得到唯一精确命中时仍应处理。
-                # 否则高活跃群会因窗口总量长期超限而让所有引用命令永久失败。
-                selected, failure = _classify_content_matches(unique)
-                if selected is not None:
-                    _log.info(
-                        "[N-Guard] 举报引用标识未直接命中（指纹=%s），已按正文唯一匹配",
-                        quote_ref_fingerprint(quote_ref),
-                    )
-                    return selected, None, "content"
-                if failure is not None:
-                    return None, failure, ""
+                return ReportLookupResult(
+                    rows=tuple(unique), truncated=truncated_seen, method="content"
+                )
 
         if attempt + 1 < REPORT_LOOKUP_RETRIES:
             await asyncio.sleep(REPORT_LOOKUP_RETRY_DELAY)
 
     if truncated_seen:
-        return None, outcome(
+        return ReportLookupResult(failure=outcome(
             "lookup_window_exhausted", "skipped", "report_lookup_window_exhausted",
             "在配置的反查范围内未找到被举报消息。",
-        ), ""
+        ))
 
     settings = getattr(ctx, "settings", None)
     archive_enabled = True
@@ -154,18 +160,46 @@ async def find_report_target(
         except Exception:
             archive_enabled = True
     if not archive_enabled:
-        return None, outcome(
+        return ReportLookupResult(failure=outcome(
             "archive_disabled", "skipped", "report_archive_disabled",
             "未开启「原始消息留痕」，无法查找被举报消息。",
-        ), ""
-    return None, outcome(
+        ))
+    return ReportLookupResult(failure=outcome(
         "target_not_found", "skipped", "report_target_not_found",
         "未找到被举报消息的记录，本次未处理。",
-    ), ""
+    ))
+
+
+async def find_report_target(
+    ctx: Any,
+    store: Any,
+    finder: Any,
+    *,
+    group: str,
+    quote_ref: str,
+    quoted_text: str,
+    extra_texts: Sequence[str] = (),
+) -> tuple[Mapping[str, Any] | None, ReportOutcome | None, str]:
+    """旧单目标入口：候选仍需唯一且可举报，多条保持拒绝猜测。"""
+    result = await find_report_candidates(
+        ctx, store, finder, group=group, quote_ref=quote_ref,
+        quoted_text=quoted_text, extra_texts=extra_texts,
+    )
+    if result.failure is not None:
+        return None, result.failure, ""
+    selected, failure = _classify_content_matches(result.rows)
+    if selected is not None:
+        _log.info(
+            "[N-Guard] 举报引用标识未直接命中（指纹=%s），已按正文唯一匹配",
+            quote_ref_fingerprint(quote_ref),
+        )
+    return selected, failure, result.method
 
 
 __all__ = [
     "REPORT_LOOKUP_RETRIES",
     "REPORT_LOOKUP_RETRY_DELAY",
+    "ReportLookupResult",
+    "find_report_candidates",
     "find_report_target",
 ]

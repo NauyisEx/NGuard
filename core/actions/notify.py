@@ -337,10 +337,35 @@ def _raw_lines(ctx: ActionContext) -> list[str]:
     return lines
 
 
+def _batch_groups(ctx: ActionContext) -> list[tuple[str, list[Any]]]:
+    """按发送者汇总本次聚合举报的全部目标，保持首次出现顺序。"""
+    batch = tuple(getattr(ctx, "batch_envelopes", ()) or ())
+    if len(batch) <= 1:
+        return []
+    order: list[str] = []
+    groups: dict[str, list[Any]] = {}
+    seen_message: set[tuple[str, str]] = set()
+    for envelope in batch:
+        sender_key = str(getattr(envelope, "sender_ref", "") or "")
+        message_key = (
+            str(getattr(envelope, "platform_id", "") or ""),
+            str(getattr(envelope, "message_id", "") or ""),
+        )
+        if message_key in seen_message:
+            continue
+        seen_message.add(message_key)
+        if sender_key not in groups:
+            groups[sender_key] = []
+            order.append(sender_key)
+        groups[sender_key].append(envelope)
+    return [(key, groups[key]) for key in order]
+
+
 def build_mail(ctx: ActionContext) -> tuple[str, str]:
     """构造告警邮件。
 
-    收件人信息**不写进正文** —— 邮件正文可能被转发，收件人属于配置敏感信息。
+    单目标保持原有格式。聚合举报只发送一封邮件，列出全部发送者与消息 ID，
+    正文、原始结构、图片和上下文仅附代表消息一份，避免重复附件和通知轰炸。
     """
     settings = ctx.settings
     subject = DEFAULT_SUBJECT
@@ -348,12 +373,37 @@ def build_mail(ctx: ActionContext) -> tuple[str, str]:
         subject = settings.get_str(keys.ADV_NOTIFY_MAIL_SUBJECT, DEFAULT_SUBJECT) or DEFAULT_SUBJECT
 
     env = ctx.envelope
+    grouped = _batch_groups(ctx)
+    if grouped:
+        message_count = sum(len(items) for _sender, items in grouped)
+        header = [
+            f"N-Guard 检测到 {len(grouped)} 位发送者的 {message_count} 条重复违规消息。",
+            "",
+            f"平台：{env.platform}",
+            f"群标识：{env.group_ref}",
+            f"涉及发送者：{len(grouped)} 位",
+            f"涉及消息：{message_count} 条",
+            "",
+            "— 涉及发送者与消息 ID —",
+        ]
+        for sender_ref, envelopes in grouped:
+            first = envelopes[0]
+            name = str(getattr(first, "sender_name", "") or "(无昵称)")
+            header.append(f"  {name} [{sender_ref}]（{len(envelopes)} 条）")
+            for item in envelopes:
+                header.append(f"    消息 ID：{item.message_id}")
+        header.append("")
+    else:
+        header = [
+            "N-Guard 检测到一条违规消息。",
+            "",
+            f"平台：{env.platform}",
+            f"群标识：{env.group_ref}",
+            f"发送者：{env.sender_name or '(无昵称)'} [{env.sender_ref}]",
+        ]
+
     lines = [
-        "N-Guard 检测到一条违规消息。",
-        "",
-        f"平台：{env.platform}",
-        f"群标识：{env.group_ref}",
-        f"发送者：{env.sender_name or '(无昵称)'} [{env.sender_ref}]",
+        *header,
         f"违规类别：{ctx.decision.category or '(未分类)'}",
         f"严重度：{ctx.decision.severity}",
         f"命中规则：{', '.join(ctx.decision.rule_names) or '(无)'}",
@@ -361,12 +411,16 @@ def build_mail(ctx: ActionContext) -> tuple[str, str]:
         "",
         "— 原消息内容 —",
         _body_text(ctx),
+    ]
+    if grouped:
+        lines.append("（以上为代表消息正文，全部目标消息 ID 已在上方列出。）")
+    lines.extend([
         *_raw_lines(ctx),
         *_image_lines(ctx),
         *_context_lines(ctx),
         "",
         "— 处置结果 —",
-    ]
+    ])
 
     if ctx.action_results:
         for result in ctx.action_results:

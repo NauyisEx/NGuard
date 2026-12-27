@@ -9249,6 +9249,8 @@
         lookup_window_exhausted: "超出配置的反查范围",
         archive_disabled: "未开启原始消息留痕",
         target_unavailable: "无法读取被举报消息", target_not_reportable: "被举报消息不可处置",
+        target_admin: "管理员消息不能举报", target_exempt_user: "免审用户消息不能举报",
+        target_protected: "消息均来自管理员或免审成员",
         already_recalled: "消息已经撤回", clean: "大模型判定未违规",
         suspect: "疑似提示词注入，未处置", undecided: "大模型未给出有效结论",
         below_threshold: "违规但未达到处置阈值", no_actions: "违规但本群未配置处置动作",
@@ -9318,6 +9320,11 @@
           outcomeNotes.push("举报处理：" + (reportStateLabels[details.report_state] || details.report_state));
           if (typeof details.report_target_message_id === "string" && details.report_target_message_id) {
             outcomeNotes.push("被举报消息：" + details.report_target_message_id);
+          }
+          if (typeof details.report_target_count === "number" && details.report_target_count > 1) {
+            outcomeNotes.push("涉及消息：" + details.report_target_count + " 条" +
+              (typeof details.report_sender_count === "number"
+                ? "，发送者：" + details.report_sender_count + " 位" : ""));
           }
           if (typeof details.report_verdict === "string" && details.report_verdict) {
             var reportVerdict = reportVerdictLabels[details.report_verdict] || details.report_verdict;
