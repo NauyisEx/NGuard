@@ -49,6 +49,11 @@ import time
 from typing import Any, Iterable, Mapping
 
 from core.log import get_logger
+from core.wordlist_detectors import (
+    DETECTOR_ID_CARD_18,
+    DETECTOR_KEYWORD,
+    ID_CARD_TABLE_NAME,
+)
 from infra.storage_hashes import SCOPE_GLOBAL
 from infra.storage_words import (
     KV_WORDLIST_VERSION,
@@ -68,6 +73,17 @@ MAX_ENTRY_LIMIT = 500
 
 #: 迁移写进去的词条来源标记（与 'manual' / 'import' 区分，便于事后追溯）。
 ENTRY_SOURCE_MIGRATED = "migrate"
+
+
+def _require_keyword_list(conn: Any, list_id: int, action: str) -> None:
+    row = conn.execute(
+        "SELECT detector_type FROM word_list_defs WHERE id = ?", (int(list_id),)
+    ).fetchone()
+    if row is None:
+        return
+    detector = str(row[0] or DETECTOR_KEYWORD).strip() or DETECTOR_KEYWORD
+    if detector != DETECTOR_KEYWORD:
+        raise ValueError(f"内置规则不支持{action}词条")
 
 #: 内置表字段依次为旧 kind、名称、撤回、通知、禁言、禁言时长、严重度、全局生效。
 #:
@@ -260,6 +276,8 @@ class WordListDefMixin:
             return 0
         try:
             return await asyncio.to_thread(self._delete_def, int(list_id))
+        except ValueError:
+            raise
         except Exception as exc:
             _log.warning("[N-Guard] 删除词表失败：%s", type(exc).__name__)
             return 0
@@ -297,6 +315,8 @@ class WordListDefMixin:
             return await asyncio.to_thread(
                 self._add_entries, int(list_id), cleaned, str(source or "manual")[:64]
             )
+        except ValueError:
+            raise
         except Exception as exc:
             _log.warning("[N-Guard] 写入词条失败：%s", type(exc).__name__)
             return 0
@@ -308,6 +328,8 @@ class WordListDefMixin:
             return 0
         try:
             return await asyncio.to_thread(self._remove_entry, int(list_id), token)
+        except ValueError:
+            raise
         except Exception as exc:
             _log.warning("[N-Guard] 删除词条失败：%s", type(exc).__name__)
             return 0
@@ -356,6 +378,8 @@ class WordListDefMixin:
             return await asyncio.to_thread(
                 self._replace_entries, int(list_id), cleaned, str(source or "import")[:64]
             )
+        except ValueError:
+            raise
         except Exception as exc:
             _log.warning("[N-Guard] 替换词条失败：%s", type(exc).__name__)
             return 0, 0
@@ -371,7 +395,7 @@ class WordListDefMixin:
         "d.id, d.name, d.enabled, d.recall, d.notify, d.mute,"
         " d.mute_seconds, d.severity, d.global_scope,"
         " d.builtin, d.created_at, d.updated_at, d.warn, d.match_level,"
-        " d.ocr_image_text"
+        " d.ocr_image_text, d.detector_type"
     )
 
     def _query_defs(self, where: str, params: tuple) -> list[dict]:
@@ -436,7 +460,7 @@ class WordListDefMixin:
                 new_id = int(cursor.lastrowid)
             else:
                 existing = self._conn.execute(
-                    "SELECT builtin, match_level, ocr_image_text"
+                    "SELECT builtin, match_level, ocr_image_text, detector_type, name"
                     " FROM word_list_defs WHERE id = ?",
                     (list_id,),
                 ).fetchone()
@@ -444,6 +468,11 @@ class WordListDefMixin:
                     raise ValueError(f"词表不存在：{list_id}")
                 if clash is not None and int(clash[0]) != list_id:
                     raise ValueError(f"词表名已存在：{name}")
+                detector = (
+                    str(existing[3] or DETECTOR_KEYWORD).strip() or DETECTOR_KEYWORD
+                )
+                if detector != DETECTOR_KEYWORD and name != str(existing[4] or ""):
+                    raise ValueError("内置规则名称不能修改")
                 # 更新时 ``builtin`` 传 None ⇒ 保持原值（用户改名/改配置不该抹掉来历）
                 keep_builtin = int(existing[0]) if builtin is None else int(builtin)
                 #: ``match_level`` 传 None ⇒ **保持原值**（不许因为"这次没提到它"
@@ -454,6 +483,9 @@ class WordListDefMixin:
                 keep_ocr = (
                     int(existing[2]) if ocr_image_text is None else int(bool(ocr_image_text))
                 )
+                if detector != DETECTOR_KEYWORD:
+                    keep_level = -1
+                    keep_ocr = 1
                 self._conn.execute(
                     "UPDATE word_list_defs SET name=?, enabled=?, recall=?,"
                     " warn=?, notify=?, mute=?, mute_seconds=?,"
@@ -473,6 +505,13 @@ class WordListDefMixin:
 
     def _delete_def(self, list_id: int) -> int:
         with self._lock:
+            row = self._conn.execute(
+                "SELECT detector_type FROM word_list_defs WHERE id = ?", (list_id,)
+            ).fetchone()
+            if row is not None and (
+                str(row[0] or DETECTOR_KEYWORD).strip() or DETECTOR_KEYWORD
+            ) != DETECTOR_KEYWORD:
+                raise ValueError("内置规则不能删除")
             removed = int(
                 self._conn.execute(
                     "SELECT COUNT(*) FROM word_list_entries WHERE list_id = ?", (list_id,)
@@ -504,6 +543,7 @@ class WordListDefMixin:
     def _add_entries(self, list_id: int, words: list[str], source: str) -> int:
         now = time.time()
         with self._lock:
+            _require_keyword_list(self._conn, list_id, "添加")
             before = int(
                 self._conn.execute(
                     "SELECT COUNT(*) FROM word_list_entries WHERE list_id = ?", (list_id,)
@@ -527,6 +567,7 @@ class WordListDefMixin:
 
     def _remove_entry(self, list_id: int, word: str) -> int:
         with self._lock:
+            _require_keyword_list(self._conn, list_id, "删除")
             cursor = self._conn.execute(
                 "DELETE FROM word_list_entries WHERE list_id = ? AND word = ?",
                 (list_id, word),
@@ -583,6 +624,7 @@ class WordListDefMixin:
     ) -> tuple[int, int]:
         now = time.time()
         with self._lock:
+            _require_keyword_list(self._conn, list_id, "替换")
             removed = int(
                 self._conn.execute(
                     "SELECT COUNT(*) FROM word_list_entries WHERE list_id = ?", (list_id,)
@@ -625,6 +667,7 @@ def _def_row(row: Any, targets: list[str], entry_count: int) -> dict:
         "ocr_image_text": bool(row[14]),
         "targets": list(targets),
         "entry_count": int(entry_count),
+        "detector_type": str(row[15] or DETECTOR_KEYWORD),
     }
 
 

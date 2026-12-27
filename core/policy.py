@@ -98,8 +98,6 @@ class EffectivePolicy:
     vision_convert_format: str = "jpeg"
     vision_convert_max_side: int = defaults.VISION_MAX_SIDE
     vision_convert_quality: int = 85
-    regex_enabled: bool = False
-    regex_patterns: tuple[str, ...] = ()
     llm_enabled: bool = True
     judge_provider_id: str = ""
     #: 专用审图模型。与 ``judge_provider_id`` 同一处理方式：**群级字段**，

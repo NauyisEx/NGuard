@@ -31,13 +31,20 @@ from typing import Any, Awaitable, Callable, Mapping
 
 from core import review_defaults as defaults
 from core import keys, zh_variants
+from core.context import MATERIAL_LOCAL_CHECK_INCOMPLETE
 from core.features import FeatureContext, FeatureSpec
 from core.log import get_logger
 from core.models import AttachmentKind
 from core.preempt import PreemptStage
+from core.regex_rules import RegexBudget
 from core.rules.wordlist import WordListRule
 from core.stages import StageResult
 from infra.storage_user_assets import ASSET_ZH_VARIANTS
+from features.wordlist_detectors import (
+    builtin_ocr_required,
+    match_wordlist_definitions,
+    regex_ocr_required,
+)
 from infra.wordlist import WordMatcher
 
 _log = get_logger()
@@ -86,12 +93,10 @@ def _build_wordlist(services: Mapping[str, Any]) -> WordMatcher:
 
 
 class WordlistStage:
-    """词表匹配阶段 —— 插在采集之后、判定之前。
+    """统一本地规则阶段。
 
-    Args:
-        matcher: :class:`infra.wordlist.WordMatcher`。
-        list_defs: 取"该群生效词表"的查询（装配时接 ``store.defs_for_group``）。
-            可注入，既为解耦，也为能在测试里造一次"取清单失败"。
+    一次加载该群生效的关键词词表、自定义正则规则组和系统内置规则，并共享
+    同一次图片 OCR。三类命中统一写入 ``wl_hits``，后续规则与处置链路不分叉。
     """
 
     name = "wordlist"
@@ -106,6 +111,9 @@ class WordlistStage:
         media: Any = None,
         store: Any = None,
         settings: Any = None,
+        regex_matcher: Any = None,
+        regex_list_defs: ListsProvider | None = None,
+        builtin_rule_defs: ListsProvider | None = None,
     ) -> None:
         self._matcher = matcher
         self._list_defs = list_defs
@@ -113,6 +121,9 @@ class WordlistStage:
         self._media = media
         self._store = store
         self._settings = settings
+        self._regex_matcher = regex_matcher
+        self._regex_list_defs = regex_list_defs
+        self._builtin_rule_defs = builtin_rule_defs
 
     def timeout_budget(self, context: Any) -> float:
         """为可能串行的 OCR 留出每张图片的下载和识别时间。"""
@@ -131,86 +142,149 @@ class WordlistStage:
         return 10.0 + missing * context.policy.image_timeout + len(urls) * timeout
 
     async def run(self, context: Any) -> StageResult:
-        matcher = self._matcher
-        if matcher is None:
-            return self._empty(context, "wordlist:no_matcher")
-        provider = self._list_defs
-        if provider is None:
-            return self._empty(context, "wordlist:no_lists_source")
-
         group_ref = str(getattr(context.envelope, "group_ref", "") or "")
-        try:
-            definitions = await provider(group_ref)
-        except Exception as exc:
-            # 取清单失败**不阻断审核**，但必须留痕（否则"词表没在管"查不出来）。
-            return self._empty(context, f"wordlist:lists_failed:{type(exc).__name__}")
+        notes: list[str] = []
+        word_defs: list[dict] = []
+        regex_defs: list[dict] = []
+        builtin_defs: list[dict] = []
+
+        if self._list_defs is not None and self._matcher is not None:
+            try:
+                word_defs = list(await self._list_defs(group_ref) or ())
+            except Exception as exc:
+                notes.append(f"wordlist:lists_failed:{type(exc).__name__}")
+        elif self._list_defs is None:
+            notes.append("wordlist:no_lists_source")
+
+        if self._regex_list_defs is not None:
+            try:
+                regex_defs = list(await self._regex_list_defs(group_ref) or ())
+            except Exception as exc:
+                notes.append(f"regex:lists_failed:{type(exc).__name__}")
+        regex_unavailable = bool(regex_defs and self._regex_matcher is None)
+        if regex_unavailable:
+            notes.append("regex:no_matcher")
+
+        if self._builtin_rule_defs is not None:
+            try:
+                builtin_defs = list(await self._builtin_rule_defs(group_ref) or ())
+            except Exception as exc:
+                notes.append(f"builtin:lists_failed:{type(exc).__name__}")
+
+        definitions = [*word_defs, *regex_defs, *builtin_defs]
         if not definitions:
-            # 本群没有生效词表（闸门 5/6 全不过）—— 如实说明"没在管"。
-            return self._empty(context, "wordlist:no_effective_lists")
+            return self._empty(context, "wordlist:no_effective_lists", notes)
 
         subject = str(context.materials.get("audit_text") or context.envelope.text or "")
+        body_text = str(context.envelope.text or "")
         hit_items: list[dict] = []
-        if subject.strip():
+        regex_budget = RegexBudget()
+        regex_diagnostics: list[str] = []
+        regex_incomplete = False
+        if subject.strip() or body_text.strip():
             try:
-                hit_items = list(await matcher.match_lists(subject, lists=definitions))
+                hit_items = await match_wordlist_definitions(
+                    self._matcher,
+                    definitions,
+                    subject,
+                    detector_text=body_text,
+                    regex_matcher=self._regex_matcher,
+                    regex_budget=regex_budget,
+                    diagnostics=regex_diagnostics,
+                )
             except Exception as exc:
-                # match_lists 自身"永不抛异常"；这里是最后一道兜底，仍要留痕。
-                return self._empty(context, f"wordlist:match_failed:{type(exc).__name__}")
+                return self._empty(context, f"wordlist:match_failed:{type(exc).__name__}", notes)
+            notes.extend(regex_diagnostics)
+            regex_incomplete = _regex_diags_incomplete(regex_diagnostics)
 
-        notes: list[str] = []
         ocr_done = ocr_skipped = 0
+        ocr_complete = True
+        fetched_images: list[tuple[str, bytes]] = []
         ocr_defs = [d for d in definitions if bool(d.get("ocr_image_text"))]
-        if not subject.strip() and not ocr_defs:
-            #: 没有文字可匹配、也没有勾选 OCR 表：如实说“空”，保持原行为。
-            return self._empty(context, "wordlist:empty_text")
+        local_ocr_required = bool(
+            builtin_ocr_required(builtin_defs) or regex_ocr_required(regex_defs)
+        )
+        image_count = sum(
+            1 for a in context.envelope.attachments
+            if a.kind == AttachmentKind.IMAGE
+        )
+        if not subject.strip() and not body_text.strip() and not ocr_defs:
+            return self._empty(context, "wordlist:empty_text", notes)
         if ocr_defs and not self._setting_bool(keys.ADV_OCR_ENABLE, True):
             notes.append("wordlist:ocr:disabled")
+            if local_ocr_required and image_count:
+                ocr_complete = False
         elif ocr_defs and self._ocr is not None:
             try:
-                ocr_hits, notes, ocr_done, ocr_skipped = await self._match_ocr(
-                    context, matcher, ocr_defs
+                (
+                    ocr_hits, ocr_notes, ocr_done, ocr_skipped,
+                    ocr_complete, fetched_images,
+                ) = await self._match_ocr(
+                    context, ocr_defs,
+                    regex_budget=regex_budget,
+                    regex_diagnostics=regex_diagnostics,
                 )
+                notes.extend(ocr_notes)
                 hit_items = _merge_hit_items(hit_items, ocr_hits)
+                regex_incomplete = regex_incomplete or _regex_diags_incomplete(regex_diagnostics)
             except Exception as exc:
-                #: OCR 失败**不阻断**文字词表匹配；但必须可见（不静默当未命中）。
                 notes.append(f"wordlist:ocr_failed:{type(exc).__name__}")
+                if local_ocr_required:
+                    ocr_complete = False
         elif ocr_defs:
             notes.append("wordlist:ocr:no_service")
+            if local_ocr_required and image_count:
+                ocr_complete = False
 
         materials = dict(context.materials)
+        if fetched_images:
+            self._record_ocr_image_materials(
+                materials, context.envelope, fetched_images
+            )
+        if (local_ocr_required and not ocr_complete) or regex_incomplete or regex_unavailable:
+            materials[MATERIAL_LOCAL_CHECK_INCOMPLETE] = True
         materials[MATERIAL_WL_HITS] = list(hit_items)
         materials[MATERIAL_WL_HITS_TOTAL] = len(hit_items)
         materials[MATERIAL_OCR_DONE] = int(ocr_done)
         materials[MATERIAL_OCR_SKIPPED] = int(ocr_skipped)
         updated = context.evolve(materials=materials)
         for item in hit_items:
-            updated = updated.note(
-                f"wordlist:list:{int(item.get('list_id') or 0)}:{len(item.get('hits') or ())}"
-            )
+            count = item.get("hit_count")
+            if count is None:
+                count = len(item.get("hits") or ())
+            if str(item.get("hit_type") or "wordlist") == "wordlist":
+                updated = updated.note(
+                    f"wordlist:list:{int(item.get('list_id') or 0)}:{int(count)}"
+                )
+            else:
+                updated = updated.note(
+                    f"local:hit:{str(item.get('hit_key') or 'unknown')}:{int(count)}"
+                )
         for note in notes:
             updated = updated.note(note)
         return StageResult.cont(updated)
 
     async def _match_ocr(
-        self, context: Any, matcher: Any, ocr_defs: list[dict]
-    ) -> tuple[list[dict], list[str], int, int]:
-        """对图片做 OCR，只匹配 ``ocr_defs``，并把结果写 ``ocr_results``。
-
-        Returns:
-            ``(ocr_hits, notes, done, skipped)``；OCR 文本不写回 audit_text。
-        """
+        self,
+        context: Any,
+        ocr_defs: list[dict],
+        *,
+        regex_budget: RegexBudget | None = None,
+        regex_diagnostics: list[str] | None = None,
+    ) -> tuple[list[dict], list[str], int, int, bool, list[tuple[str, bytes]]]:
+        """对图片做一次 OCR，并让三类本地规则共享识别文本。"""
         notes: list[str] = []
         envelope = context.envelope
-        attachments = [
-            a for a in envelope.attachments
-            if a.kind == AttachmentKind.IMAGE and str(getattr(a, "url", "") or "")
-        ]
+        all_images = [a for a in envelope.attachments if a.kind == AttachmentKind.IMAGE]
+        attachments = [a for a in all_images if str(getattr(a, "url", "") or "")]
+        complete = len(attachments) == len(all_images)
         limit = self._setting_int(keys.ADV_OCR_MAX_IMAGES, 0)
         if limit > 0 and len(attachments) > limit:
             notes.append(f"wordlist:ocr:image_cap:{len(attachments) - limit}")
             attachments = attachments[:limit]
+            complete = False
         if not attachments:
-            return [], notes, 0, 0
+            return [], notes, 0, 0, complete, []
 
         existing = {
             str(url): bytes(data)
@@ -233,41 +307,68 @@ class WordlistStage:
                         data = bytes(result.data)
                     else:
                         failures += 1
-                        notes.append(
-                            f"wordlist:ocr:fetch:{getattr(result, 'code', 'failed')}"
-                        )
+                        complete = False
+                        notes.append(f"wordlist:ocr:fetch:{getattr(result, 'code', 'failed')}")
                 except Exception as exc:
                     failures += 1
+                    complete = False
                     notes.append(f"wordlist:ocr:fetch_exc:{type(exc).__name__}")
+            elif data is None:
+                failures += 1
+                complete = False
             if data:
                 fetched.append((url, data))
 
+        if len(fetched) < len(attachments):
+            complete = False
         if not fetched:
             if failures:
                 notes.append(f"wordlist:ocr:fetch_failed:{failures}")
-            return [], notes, 0, failures
+            return [], notes, 0, failures, False, []
 
         results = await self._ocr.recognize(
             fetched, group_ref=str(getattr(envelope, "group_ref", "") or "")
         )
+        if len(results) < len(fetched):
+            complete = False
         ocr_hits: list[dict] = []
         done = 0
         for image_index, ((url, data), result) in enumerate(zip(fetched, results)):
             status = str(result.get("status") or "error")
             if status == "ok":
                 done += 1
-            if status != "ok":
+            else:
+                complete = False
                 notes.append(f"wordlist:ocr:{status}")
+            if bool(result.get("truncated")):
+                complete = False
             text = str(result.get("text") or "").strip()
             found: list[Any] = []
+            per_text_diag: list[str] = []
             if text and status == "ok":
                 try:
-                    found = list(await matcher.match_lists(text, lists=ocr_defs))
+                    found = list(await match_wordlist_definitions(
+                        self._matcher,
+                        ocr_defs,
+                        text,
+                        detector_text=text,
+                        regex_matcher=self._regex_matcher,
+                        regex_budget=regex_budget,
+                        diagnostics=per_text_diag,
+                    ))
+                    if regex_diagnostics is not None:
+                        regex_diagnostics.extend(per_text_diag)
+                    if _regex_diags_incomplete(per_text_diag):
+                        complete = False
+                        notes.extend(per_text_diag)
                 except Exception as exc:
+                    complete = False
                     notes.append(f"wordlist:ocr:match_failed:{type(exc).__name__}")
             matched_ids = sorted({
                 int(item.get("list_id") or 0) for item in found
-                if isinstance(item, Mapping) and int(item.get("list_id") or 0) > 0
+                if isinstance(item, Mapping)
+                and str(item.get("hit_type") or "wordlist") == "wordlist"
+                and int(item.get("list_id") or 0) > 0
             })
             rid = 0
             if self._store is not None and self._setting_bool(keys.ADV_OCR_STORE_TEXT, True):
@@ -302,7 +403,54 @@ class WordlistStage:
                 ocr_hits.append(hit)
         if failures:
             notes.append(f"wordlist:ocr:fetch_failed:{failures}")
-        return ocr_hits, notes, done, failures
+        return ocr_hits, notes, done, failures, complete, fetched
+
+    @staticmethod
+    def _record_ocr_image_materials(
+        materials: dict[str, Any],
+        envelope: Any,
+        fetched: list[tuple[str, bytes]],
+    ) -> None:
+        """OCR 取到的图片字节回填给图片去重阶段，保持原始图片顺序。"""
+        image_urls = [
+            str(getattr(item, "url", "") or "")
+            for item in envelope.attachments
+            if item.kind == AttachmentKind.IMAGE and getattr(item, "url", "")
+        ]
+        if not image_urls or not fetched:
+            return
+        previous_bytes = tuple(materials.get("image_bytes") or ())
+        previous_hashes = tuple(materials.get("image_hashes") or ())
+        previous_phashes = tuple(materials.get("image_phash") or ())
+        by_url = {
+            str(url): bytes(data)
+            for url, data in previous_bytes
+            if url and data
+        }
+        hash_by_url = {
+            str(url): str(previous_hashes[index])
+            for index, (url, _data) in enumerate(previous_bytes)
+            if index < len(previous_hashes) and url
+        }
+        phash_by_url = {
+            str(url): str(previous_phashes[index])
+            for index, (url, _data) in enumerate(previous_bytes)
+            if index < len(previous_phashes) and url
+        }
+        for url, data in fetched:
+            key = str(url)
+            by_url[key] = bytes(data)
+            hash_by_url.setdefault(key, hashlib.sha256(bytes(data)).hexdigest())
+        if not all(url in by_url for url in image_urls):
+            return
+        materials["image_bytes"] = tuple((url, by_url[url]) for url in image_urls)
+        materials["image_hashes"] = tuple(
+            hash_by_url.get(url) or hashlib.sha256(by_url[url]).hexdigest()
+            for url in image_urls
+        )
+        materials["image_phash"] = tuple(phash_by_url.get(url, "") for url in image_urls)
+        if not materials.get("image_slots"):
+            materials["image_slots"] = len(image_urls)
 
     def _setting_int(self, key: str, default: int) -> int:
         if self._settings is None:
@@ -321,12 +469,26 @@ class WordlistStage:
             return bool(default)
 
     @staticmethod
-    def _empty(context: Any, note: str) -> StageResult:
-        """未做匹配时的统一返回：**两个材料键仍写成空**，好让消费方无条件读取。"""
+    def _empty(
+        context: Any, note: str, extra_notes: list[str] | tuple[str, ...] = ()
+    ) -> StageResult:
         materials = dict(context.materials)
         materials[MATERIAL_WL_HITS] = []
         materials[MATERIAL_WL_HITS_TOTAL] = 0
-        return StageResult.cont(context.evolve(materials=materials).note(note))
+        updated = context.evolve(materials=materials).note(note)
+        for extra in extra_notes:
+            if extra and extra != note:
+                updated = updated.note(extra)
+        return StageResult.cont(updated)
+
+def _regex_diags_incomplete(diagnostics: list[str]) -> bool:
+    return any(
+        d.startswith("regex:timeout:")
+        or d.startswith("regex:error:")
+        or d.startswith("regex:invalid:")
+        or ":budget_exhausted:" in d
+        for d in diagnostics
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -341,16 +503,17 @@ def _merge_hit_items(base: list[dict], extra: list[dict]) -> list[dict]:
     其余字段，并合并命中词、标记 OCR 来源。这样后续 ``wordlist_summary`` /
     处置动作不会重复执行。
     """
-    merged: dict[int, dict] = {}
-    order: list[int] = []
+    merged: dict[str, dict] = {}
+    order: list[str] = []
     for item in list(base) + list(extra):
         if not isinstance(item, Mapping):
             continue
         try:
-            key = int(item.get("list_id") or 0)
+            list_id = int(item.get("list_id") or 0)
         except (TypeError, ValueError):
-            key = 0
-        if key <= 0:
+            list_id = 0
+        key = str(item.get("hit_key") or (f"wordlist:{list_id}" if list_id > 0 else ""))
+        if not key:
             continue
         if key not in merged:
             merged[key] = dict(item)
@@ -365,6 +528,12 @@ def _merge_hit_items(base: list[dict], extra: list[dict]) -> list[dict]:
         current["hits"] = words[:5]
         if item.get("ocr"):
             current["ocr"] = True
+        if current.get("detector_type"):
+            current["hit_count"] = int(current.get("hit_count") or 0) + int(
+                item.get("hit_count") or 0
+            )
+        if not current.get("public_category") and item.get("public_category"):
+            current["public_category"] = item.get("public_category")
         if not current.get("ocr_result_id") and item.get("ocr_result_id"):
             current["ocr_result_id"] = item.get("ocr_result_id")
     return [merged[key] for key in order]
@@ -425,13 +594,15 @@ def install(ctx: FeatureContext) -> None:
 
     matcher = ctx.service("wordlist")
     if matcher is None:
-        ctx.warn("词表服务不可用，词表匹配阶段已跳过")
-        return
+        ctx.warn("关键词词表服务不可用：自定义正则与系统内置规则仍继续装配")
     store = ctx.service("store")
     list_defs = getattr(store, "defs_for_group", None) if store is not None else None
-    if not callable(list_defs):
-        # 存储不支持"按群取生效词表" —— 装配期就可见，而不是运行时静默不匹配。
-        ctx.warn("存储不支持 defs_for_group，词表阶段将无法取到生效词表")
+    if matcher is not None and not callable(list_defs):
+        ctx.warn("存储不支持 defs_for_group，关键词词表将无法取到生效词表")
+    regex_matcher = ctx.service("regex_rules")
+    builtin_service = ctx.service("builtin_rules")
+    regex_defs = getattr(store, "regex_lists_for_group", None) if store is not None else None
+    builtin_defs = getattr(builtin_service, "definitions_for_group", None)
     # 插在采集之后、判定之前（与图片哈希同层）
     ctx.add_stage(
         WordlistStage(
@@ -441,6 +612,9 @@ def install(ctx: FeatureContext) -> None:
             media=ctx.service("media"),
             store=store,
             settings=ctx.service("settings"),
+            regex_matcher=regex_matcher,
+            regex_list_defs=regex_defs,
+            builtin_rule_defs=builtin_defs,
         ),
         # 复用已经取到的图片字节，OCR 命中也必须先于图片复读缓存判断。
         after="image_hash" if any(s.name == "image_hash" for s in ctx.stages) else "collect",
@@ -471,7 +645,7 @@ WORDLIST_FEATURE = FeatureSpec(
     name="wordlist",
     provide=provide,
     install=install,
-    description="词表：按群取生效词表并匹配，产出 wl_hits（命中词表）供规则与决策消费",
+    description="本地文字规则：关键词、自定义正则与系统内置规则统一产出命中项",
 )
 
 

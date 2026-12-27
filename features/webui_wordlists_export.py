@@ -24,6 +24,8 @@ import re
 import time
 from typing import Any, Mapping
 
+from core.wordlist_detectors import is_id_card_detector
+
 #: 导出/导入共用的 JSON schema 标识（留字段便于以后演进）。
 IMPORT_SCHEMA = "nguard.wordlist/v1"
 
@@ -89,6 +91,10 @@ async def build_export(
         defs = [d for d in defs if int(d.get("id") or 0) == int(list_id)]
         if not defs:
             return {"ready": False, "message": f"找不到词表 id={list_id}"}
+        if is_id_card_detector(defs[0]):
+            return {"ready": False, "message": "内置规则不参与导出"}
+    else:
+        defs = [d for d in defs if not is_id_card_detector(d)]
 
     budget = MAX_EXPORT_WORDS
     truncated = False

@@ -49,7 +49,6 @@ class StatusCommand:
         channels = [
             label
             for label, enabled in (
-                ("正则", policy.regex_enabled),
                 ("语义", policy.llm_enabled),
             )
             if enabled

@@ -41,7 +41,13 @@ from core.log import get_logger
 
 _log = get_logger()
 
-__all__ = ["DEFAULT_BUMPS", "SETTINGS_MIGRATION_KEY", "migrate_settings_defaults", "migrate_moderation_actions"]
+__all__ = [
+    "DEFAULT_BUMPS",
+    "OCR_CONCURRENCY_MIGRATION_KEY",
+    "SETTINGS_MIGRATION_KEY",
+    "migrate_settings_defaults",
+    "migrate_moderation_actions",
+]
 
 #: 一次性迁移的标记键（写在 ``kv`` 表）。含义："**旧默认值已经被抬过了**"，
 #: 于是此后再遇到"值等于旧默认"也**不再动它**（用户改得回去）。
@@ -49,6 +55,7 @@ __all__ = ["DEFAULT_BUMPS", "SETTINGS_MIGRATION_KEY", "migrate_settings_defaults
 #: 否则全新安装的"先初始化、后存值"路径会被永久锁死在旧默认。
 #: 名字带日期，便于日后排查"这条配置是哪次迁移留下的"。
 SETTINGS_MIGRATION_KEY = "settings_defaults_bumped_2026_10"
+OCR_CONCURRENCY_MIGRATION_KEY = "settings_defaults_bumped_ocr_concurrency_2026_12"
 
 #: ``(配置键, 旧默认, 新默认)``。**只在"值仍等于旧默认"时才抬** —— 用户改过的不动。
 #: 与 ``core/validator.py::Limits.max_text_chars`` / ``core/policy.py::collect_max_audit_chars``
@@ -80,18 +87,22 @@ def _as_int(value: Any) -> int | None:
     return None
 
 
-def _marker_exists(conn: sqlite3.Connection) -> bool:
+def _marker_exists(
+    conn: sqlite3.Connection, marker: str = SETTINGS_MIGRATION_KEY
+) -> bool:
     row = conn.execute(
-        "SELECT 1 FROM kv WHERE key = ?", (SETTINGS_MIGRATION_KEY,)
+        "SELECT 1 FROM kv WHERE key = ?", (marker,)
     ).fetchone()
     return row is not None
 
 
-def _write_marker(conn: sqlite3.Connection) -> None:
+def _write_marker(
+    conn: sqlite3.Connection, marker: str = SETTINGS_MIGRATION_KEY
+) -> None:
     conn.execute(
         "INSERT INTO kv (key, value) VALUES (?, '1')"
         " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        (SETTINGS_MIGRATION_KEY,),
+        (marker,),
     )
 
 
@@ -123,10 +134,10 @@ def migrate_settings_defaults(conn: sqlite3.Connection) -> list[str]:
     下次启动被抬到新默认。这是"无法区分『遗留旧默认』与『用户主动设成旧默认值』"
     的固有代价；一旦发生过一次抬升（写了标记），此后的改回都不再受影响。
     """
-    if _marker_exists(conn):
-        # 已经抬过 —— 静默返回（**不刷日志**：这是每次启动的正常路径）。
-        # 也意味着"用户事后故意设回旧默认"不会再被覆盖（那是他的选择）。
-        return []
+    ocr_bumped = _migrate_ocr_concurrency(conn)
+    if _marker_exists(conn, SETTINGS_MIGRATION_KEY):
+        # 旧默认批次已处理；OCR 并发度有独立标记，允许以后单独迁移。
+        return ocr_bumped
 
     bumped: list[str] = []
     for key, old_default, new_default in DEFAULT_BUMPS:
@@ -169,7 +180,39 @@ def migrate_settings_defaults(conn: sqlite3.Connection) -> list[str]:
                     old_default,
                     new_default,
                 )
-    return bumped
+    return [*bumped, *ocr_bumped]
+
+
+def _migrate_ocr_concurrency(conn: sqlite3.Connection) -> list[str]:
+    """把仍为旧默认 1 的 OCR 并发度迁到新默认 4；独立标记避免重跑。"""
+    if _marker_exists(conn, OCR_CONCURRENCY_MIGRATION_KEY):
+        return []
+    key = "advanced.ocr_concurrency"
+    row = conn.execute(
+        "SELECT value FROM plugin_settings WHERE key = ?", (key,)
+    ).fetchone()
+    if row is None:
+        return []
+    try:
+        stored = json.loads(row[0])
+    except Exception:
+        _log.warning(
+            "[N-Guard] 配置迁移：键 %s 的值不是合法 JSON，已跳过（未改动）", key
+        )
+        return []
+    if _as_int(stored) != 1:
+        return []
+    conn.execute(
+        "UPDATE plugin_settings SET value = ?, updated_at = updated_at WHERE key = ?",
+        (json.dumps(4, ensure_ascii=False), key),
+    )
+    _write_marker(conn, OCR_CONCURRENCY_MIGRATION_KEY)
+    _log.info(
+        "[N-Guard] 配置迁移（插件自动，非用户操作）：%s 仍为旧默认 1，"
+        "已提高到 4（用户自定义过的值不会被改动）",
+        key,
+    )
+    return [key]
 
 
 def migrate_moderation_actions(conn: sqlite3.Connection) -> None:

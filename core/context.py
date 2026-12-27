@@ -28,6 +28,10 @@ from .policy import EffectivePolicy
 #: 采集阶段产出的材料集合的键名。当前只有文本，保留扩展位。
 MATERIAL_TEXT = "text"
 
+#: 本地确定性检查未能完整覆盖当前图片时的标记。该标记只阻止写入“通过”去重缓存，
+#: 不把未知结果伪装成明确合规。
+MATERIAL_LOCAL_CHECK_INCOMPLETE = "local_check_incomplete"
+
 #: 采集阶段如实报告的「送审文本是否完整」——值为原因元组（空 = 完整），
 #: 原因码定义在 :mod:`core.collect`（REASON_*）。**唯一定义处在这里**，
 #: 产出方（CollectStage）与消费方（未完整送审通知功能）都引用它，避免键名漂移。

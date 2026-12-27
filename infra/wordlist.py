@@ -47,6 +47,12 @@ from typing import Any, Mapping, Sequence
 from core import review_defaults as defaults
 from core import wordlist_norm as wn
 from core import zh_variants
+from core.wordlist_detectors import (
+    DETECTOR_KEYWORD,
+    PUBLIC_PERSONAL_INFO_CATEGORY,
+    detector_type_of,
+    is_id_card_detector,
+)
 from core.keys import (
     ADV_WORDLIST_FUZZY_BUDGET_MS,
     ADV_WORDLIST_FUZZY_MAX_CHARS,
@@ -133,6 +139,40 @@ def _hit_item(definition: Mapping[str, Any], hits: Sequence[str]) -> dict[str, A
         "hit_count": len(hits),
         "hits": tuple(hits[:HITS_DISPLAY_MAX]),
     }
+
+
+def hit_item_for_definition(
+    definition: Mapping[str, Any],
+    hits: Sequence[str],
+    *,
+    hit_count: int | None = None,
+) -> dict[str, Any]:
+    """构造统一本地命中项；正则与内置规则不携带命中原文。"""
+    item = _hit_item(definition, hits)
+    detector = detector_type_of(definition)
+    hit_type = str(definition.get("hit_type") or "").strip()
+    if not hit_type:
+        hit_type = "wordlist" if detector == DETECTOR_KEYWORD else "builtin"
+    item["hit_type"] = hit_type
+    item["hit_key"] = str(
+        definition.get("hit_key") or f"wordlist:{int(definition.get('id') or 0)}"
+    )
+    if detector != DETECTOR_KEYWORD:
+        item["detector_type"] = detector
+        item["hits"] = ()
+        if is_id_card_detector(detector):
+            item["public_category"] = (
+                str(definition.get("public_category") or "") or PUBLIC_PERSONAL_INFO_CATEGORY
+            )
+        if hit_count is not None:
+            item["hit_count"] = max(0, int(hit_count))
+    if definition.get("sensitive"):
+        item["sensitive"] = True
+    if definition.get("public_category"):
+        item["public_category"] = str(definition.get("public_category") or "")
+    if definition.get("rule_key"):
+        item["rule_key"] = str(definition.get("rule_key") or "")
+    return item
 
 
 async def _no_hits(_haystack: str) -> list[str]:
@@ -449,7 +489,7 @@ class WordMatcher:
                 )
                 continue
             if hits:
-                out.append(_hit_item(definition, hits))
+                out.append(hit_item_for_definition(definition, hits))
         # 顺序是契约的一部分（WS-3b 据此取"最严重的那份"）。
         out.sort(key=lambda item: (-int(item["severity"]), int(item["list_id"])))
         return out

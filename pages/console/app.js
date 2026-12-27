@@ -227,6 +227,34 @@
     details.appendChild(body);
     return details;
   }
+  function wrapBooleanChoice(control) {
+    if (!control || control.tagName !== "INPUT" || control.type !== "checkbox") return control;
+    if (control.classList.contains("boolean-choice-input")) {
+      return control.parentNode && control.parentNode.classList && control.parentNode.classList.contains("boolean-choice")
+        ? control.parentNode : control;
+    }
+    control.classList.add("boolean-choice-input");
+    var box = el("span", { class: "boolean-choice" });
+    box.appendChild(control);
+    box.appendChild(el("span", { class: "boolean-choice-option boolean-choice-on" }, "启用"));
+    box.appendChild(el("span", { class: "boolean-choice-option boolean-choice-off" }, "停用"));
+    return box;
+  }
+
+  function wrapSwitch(control) {
+    if (!control || control.tagName !== "INPUT" || control.type !== "checkbox") return control;
+    if (control.classList.contains("ui-switch-input")) {
+      return control.parentNode && control.parentNode.classList && control.parentNode.classList.contains("ui-switch")
+        ? control.parentNode : control;
+    }
+    control.classList.add("ui-switch-input");
+    control.setAttribute("role", "switch");
+    var box = el("span", { class: "ui-switch" });
+    box.appendChild(control);
+    box.appendChild(el("span", { class: "ui-switch-track", "aria-hidden": "true" }));
+    return box;
+  }
+
   var uiFieldSequence = 0;
   function uiField(label, control, help) {
     uiFieldSequence += 1;
@@ -244,9 +272,15 @@
     }
     if (help) heading.appendChild(helpTip(help, "查看" + label + "说明"));
     field.appendChild(heading);
-    field.appendChild(control);
+    field.appendChild(wrapBooleanChoice(control));
     return field;
   }
+  function uiFieldGroup(title) {
+    var group = el("fieldset", { class: "ui-field-group ui-form-stack" });
+    if (title) group.appendChild(el("legend", null, esc(String(title))));
+    return group;
+  }
+
   function uiPanel(title, help) {
     var panel = el("section", { class: "ui-panel" });
     var header = el("div", { class: "ui-panel-header" });
@@ -758,6 +792,7 @@
     var status = objectOf(data.status);
     var groups = objectOf(status.groups);
     var model = objectOf(status.model);
+    var ocr = objectOf(data.ocr);
     var backfill = objectOf(data.backfill);
     var join = objectOf(data.join);
     var todayFailed = !!today.error;
@@ -871,6 +906,27 @@
     }
 
     var tasks = [];
+    if (ocr.known === true && ocr.any_installed === false) {
+      tasks.push({
+        severity: 0,
+        title: "没有安装 OCR 引擎",
+        detail: "所有勾选了 OCR 的规则均不会生效：文字词表、自定义正则和系统内置「18位身份证号防护」都不会执行图片文字识别。请前往「设置 → 图片文字 OCR 引擎」安装。" +
+          (ocr.enabled === false ? " 当前 OCR 总开关也处于关闭状态。" : ""),
+        view: "settings",
+        actionLabel: "前往安装 OCR 引擎"
+      });
+    } else if (ocr.known === true && ocr.engine_ready === false) {
+      var selectedOcr = String(ocr.selected_label || ocr.selected_engine || "当前引擎");
+      var installedOcr = arrayOf(ocr.available_engines).join("、");
+      tasks.push({
+        severity: 0,
+        title: "当前选择的 OCR 引擎不可用",
+        detail: "已安装引擎：" + (installedOcr || "无") + "。当前选择「" + selectedOcr +
+          "」不可用，因此所有勾选了 OCR 的规则仍不会生效。请前往设置切换为已安装引擎，或安装当前选中的引擎。",
+        view: "settings",
+        actionLabel: "检查 OCR 引擎"
+      });
+    }
     if (!storeReady) {
       tasks.push({
         severity: 0, title: "数据库当前不可用", detail: "今日记录和状态无法读取，请查看插件启动日志。", view: "settings"
@@ -1397,12 +1453,12 @@
       cb.setAttribute("data-platform-id", String(inst.id));
       cb.checked = enabled.indexOf(inst.id) >= 0;
       var item = el("label", { class: "robotitem" });
-      item.appendChild(cb);
       var text = inst.description
         ? String(inst.description) + "（" + String(inst.id) + "）"
         : String(inst.id);
       if (inst.appid) text += " · AppID " + String(inst.appid);
-      item.appendChild(el("span", null, " " + esc(text)));
+      item.appendChild(wrapBooleanChoice(cb));
+      item.appendChild(el("span", null, esc(text)));
       box.appendChild(item);
     });
     nodes.push(box);
@@ -1480,6 +1536,7 @@
   }
 
   async function refreshGroupTable(host) {
+    var configHost = el("div", { class: "ui-stack ui-group-config-host" });
     var generation = navigationGeneration;
     if (activeView && activeView !== "groups") return;
     // 表格要重铺了，待确认状态跟着作废（否则会指向一个已经脱离文档的按钮）
@@ -1690,7 +1747,7 @@
       });
       tb.appendChild(tr);
       if (openConfigFor && openConfigFor === g.record_id && g.can_configure) {
-        tb.appendChild(buildConfigRow(g, host));
+        configHost.appendChild(buildConfigRow(g, host));
       }
     });
     table.appendChild(tb);
@@ -1698,6 +1755,9 @@
     var scroll = el("div", { class: "table-scroll" });
     scroll.appendChild(table);
     listing.body.appendChild(scroll);
+    if (configHost.children.length) {
+      listing.body.appendChild(configHost);
+    }
     host.replaceChildren(listing.panel);
   }
 
@@ -1993,7 +2053,12 @@
     }
     var wrap = uiField(String(f.label || name), node, fieldHelp.join("\n"));
     wrap.setAttribute("data-field", name);
-    if (kind === "multiline" || kind === "provider_chain" || kind === "multi" || kind === "list") {
+    wrap.setAttribute("data-kind", kind);
+    if (kind === "int" || kind === "float" || kind === "time") {
+      wrap.classList.add("ui-field-narrow");
+    } else if (kind === "choice" || kind === "provider") {
+      wrap.classList.add("ui-field-medium");
+    } else if (kind === "multiline" || kind === "provider_chain" || kind === "multi" || kind === "list") {
       wrap.classList.add("ui-field-wide");
     }
     if (f.restart_required) {
@@ -2192,12 +2257,9 @@
   }
 
   function buildConfigRow(g, host) {
-    var row = el("tr");
-    // 多实例时表格多一列「机器人」，这一行的跨列数要跟着 +1。
-    var cell = el("td", { colspan: groupsPanel.multiInstance ? "8" : "7" });
-    row.appendChild(cell);
+    var cell = el("div", { class: "ui-group-config" });
 
-    var policyPanel = uiPanel("本群策略", helpTip(
+    var policyPanel = uiPanel("本群策略 · " + groupLabelOf(g), helpTip(
       "本页仅保存当前群的策略。未单独设置的字段使用默认模板。",
       "查看本群策略说明"));
     var wrap = policyPanel.body;
@@ -2216,7 +2278,7 @@
       wrap.appendChild(dupNote);
     }
     var controls = [];
-    var basic = el("div", { class: "ui-form-grid" });
+    var basic = uiFieldGroup("");
     var adv = el("div", { class: "advbox ui-stack" });
     adv.hidden = true;
     var advSections = Object.create(null);
@@ -2230,8 +2292,7 @@
         // 而不是把所有高级项糊成一块看不见底的「更多设置」。
         var section = String(f.section || "其他");
         if (!advSections[section]) {
-          var box = el("div", { class: "ui-form-grid" });
-          box.appendChild(el("h4", { class: "ui-field-wide" }, esc(section)));
+          var box = uiFieldGroup(section);
           advSections[section] = box;
           advOrder.push(box);
           adv.appendChild(box);
@@ -2245,6 +2306,12 @@
     var validateReview = setupReviewFields(controls);
 
     var status = el("div", { class: "hint", role: "status", "aria-live": "polite" });
+    function markDirty() {
+      wrap.setAttribute("data-dirty", "true");
+      status.textContent = "有未保存修改。";
+    }
+    wrap.addEventListener("input", markDirty);
+    wrap.addEventListener("change", markDirty);
     var saveBtn = el("button", { class: "btn btn-primary btn-sm", type: "button" }, "保存策略");
     var advBtn = el("button", { class: "btn btn-sm", type: "button" },
       advCount ? "高级（" + advCount + " 项）" : "高级");
@@ -2281,6 +2348,7 @@
           failuresText(failed, res.data && res.data.failed_detail);
         return;
       }
+      wrap.removeAttribute("data-dirty");
       status.textContent = "已保存 " + saved + " 项，立即生效。";
       await refreshGroupTable(host);
     });
@@ -2299,7 +2367,7 @@
     // 而且存在独立表里（往 group_policies 写一行会顺带把审核打开）。
     cell.appendChild(policyPanel.panel);
     cell.appendChild(buildGroupAdminsBlock(g));
-    return row;
+    return cell;
   }
 
   /* ── 本群管理员（只在本群生效）────────────────────────────────
@@ -2438,7 +2506,7 @@
     var wrap = el("div", { class: "configform templateform ui-stack" });
 
     var controls = [];
-    var basic = el("div", { class: "ui-form-grid" });
+    var basic = uiFieldGroup("");
     var adv = el("div", { class: "advbox ui-stack" });
     adv.hidden = true;
     var advSections = Object.create(null);
@@ -2450,8 +2518,7 @@
         // 与群配置表单同一套「按主题折叠」的呈现
         var section = String(f.section || "其他");
         if (!advSections[section]) {
-          var box = el("div", { class: "ui-form-grid" });
-          box.appendChild(el("h4", { class: "ui-field-wide" }, esc(section)));
+          var box = uiFieldGroup(section);
           advSections[section] = box;
           adv.appendChild(box);
         }
@@ -2514,7 +2581,7 @@
       "生成后将绑定码发送到目标群。群号用于辨认群聊，由你填写，平台不验证。",
       "查看群绑定步骤"));
     bindingPanel.body.classList.add("ui-stack");
-    var toolbar = el("div", { class: "ui-form-grid" });
+    var toolbar = el("div", { class: "ui-form-row" });
     var labelInput = el("input", { placeholder: "例如 技术交流群" });
     var noInput = el("input", { placeholder: "例如 123456789" });
     var makeBtn = el("button", { class: "btn btn-primary btn-sm", type: "button" }, "生成绑定码");
@@ -2622,7 +2689,7 @@
 
     /* ── 筛选区（与原始记录页同一形态）── */
     var filterPanel = uiPanel("筛选记录");
-    var row = el("div", { class: "ui-form-grid" });
+    var row = el("div", { class: "ui-filter-grid" });
     var groupSel = el("select");
     groupSel.appendChild(el("option", { value: "" }, "全部群"));
     setGroupOption(groupSel, vioState.group_ref, vioState.group_ref);
@@ -3010,22 +3077,33 @@
    * `imageListState`）也因此天然保留，来回切不会丢。
    */
   var blacklistState = { tab: "words" };
+  var regexListState = {
+    editing: 0, rulesFor: 0, offset: 0, limit: 500, query: "",
+    ruleEditing: 0, importHint: ""
+  };
+  var builtinRuleState = { editing: "", editingRow: null };
 
   async function renderBlacklist(host, sub) {
     if (activeView && activeView !== "blacklist") return;
-    var tab = (sub === "words" || sub === "images") ? sub : blacklistState.tab;
+    var tabs = ["words", "images", "regex", "builtin"];
+    var tab = tabs.indexOf(sub) >= 0 ? sub : blacklistState.tab;
     blacklistState.tab = tab;
-    var wordsPane = document.getElementById("view-words");
-    var imagesPane = document.getElementById("view-images");
-    //: 极端兜底：index.html 若被改坏（没有这两个子面板），就地造出来，
-    //: 不让整页白屏 —— 但那种情况本身就是缺陷，测试会盯着 index.html 的结构。
-    if (!wordsPane) wordsPane = el("div", { class: "subview", id: "view-words" });
-    if (!imagesPane) imagesPane = el("div", { class: "subview", id: "view-images" });
-
+    var panes = {
+      words: document.getElementById("view-words"),
+      images: document.getElementById("view-images"),
+      regex: document.getElementById("view-regex"),
+      builtin: document.getElementById("view-builtin")
+    };
+    Object.keys(panes).forEach(function (key) {
+      if (!panes[key]) panes[key] = el("div", { class: "subview", id: "view-" + key });
+      panes[key].hidden = key !== tab;
+    });
     var bar = el("div", { class: "subtabs", role: "tablist" });
     [
-      ["words", "文字", "命中的是消息正文（可配简繁/归一化）"],
-      ["images", "图片", "命中的是图片内容指纹（sha256 + 感知哈希）"]
+      ["words", "文字词表", "管理用户创建的关键词词表"],
+      ["images", "图片黑名单", "管理图片哈希和感知哈希黑名单"],
+      ["regex", "自定义正则", "管理用户编写的正则规则组"],
+      ["builtin", "系统内置规则", "配置由插件代码实现的专门检测能力"]
     ].forEach(function (item) {
       var btn = el("button", { class: "subtab", type: "button" }, item[1]);
       btn.setAttribute("role", "tab");
@@ -3034,13 +3112,12 @@
       btn.addEventListener("click", function () { renderBlacklist(host, item[0]); });
       bar.appendChild(btn);
     });
-
-    wordsPane.hidden = (tab !== "words");
-    imagesPane.hidden = (tab !== "images");
-    host.replaceChildren(bar, wordsPane, imagesPane);
-    await (tab === "words" ? renderWords(wordsPane) : renderImages(imagesPane));
+    host.replaceChildren(bar, panes.words, panes.images, panes.regex, panes.builtin);
+    if (tab === "words") await renderWords(panes.words);
+    else if (tab === "images") await renderImages(panes.images);
+    else if (tab === "regex") await renderRegexLists(panes.regex);
+    else await renderBuiltinRules(panes.builtin);
   }
-
   /* ── 词表（新系统：可以自己建的词表实体）─────────────────────────
    *
    * 用户 2026-10-13：把"词表"从「三种固定种类 + 一堆分群开关」变成**可以自己建的实体**
@@ -3108,7 +3185,7 @@
 
     var table = el("table");
     table.appendChild(el("thead", null,
-      "<tr><th>名字</th><th>词条数（含停用）</th><th>生效范围</th><th>后果</th>" +
+      "<tr><th>名字</th><th>词条数 / 规则</th><th>生效范围</th><th>后果</th>" +
       "<th>开关</th><th></th></tr>"));
     var tb = el("tbody");
     if (!lists.length) {
@@ -3116,16 +3193,19 @@
         '<td colspan="6" class="muted">还没有词表。点「新建词表」建一份。</td>'));
     }
     lists.forEach(function (list) {
+      var isDetector = !!list.detector_type && list.detector_type !== "keyword";
       var scope = scopeInfoOf(list);
       var targetLine = (!list.global_scope && (list.targets || []).length)
         ? '<div class="muted" style="font-size:11px">' + esc(list.targets.join("、")) + "</div>"
         : "";
-      var levelNote = list.level_note
+      var levelNote = (!isDetector && list.level_note)
         ? '<div class="muted" style="font-size:11px">档位：' + esc(String(list.level_note)) + "</div>"
         : "";
+      var badge = isDetector ? ' <span class="tag tag-ok">内置规则</span>' : "";
+      var countText = isDetector ? "规则" : esc(list.entry_count || 0);
       var tr = el("tr", null,
-        "<td><strong>" + esc(list.name) + "</strong>" + levelNote + "</td>" +
-        "<td>" + esc(list.entry_count || 0) + "</td>" +
+        "<td><strong>" + esc(list.name) + "</strong>" + badge + levelNote + "</td>" +
+        "<td>" + countText + "</td>" +
         '<td><span class="tag ' + scope.cls + '">' + esc(scope.text) + "</span>" + targetLine + "</td>" +
         "<td>" + esc(effectSummaryOf(list)) + "</td>" +
         "<td>" + (list.enabled
@@ -3143,13 +3223,17 @@
       actions.appendChild(rowBtn("编辑", function () {
         wordsState.editing = list.id; wordsState.entriesFor = 0; renderWords(host);
       }));
-      actions.appendChild(rowBtn("词条", function () {
-        wordsState.entriesFor = list.id; wordsState.editing = 0;
-        wordsState.offset = 0; wordsState.query = "";
-        renderWords(host);
-      }));
+      if (!isDetector) {
+        actions.appendChild(rowBtn("词条", function () {
+          wordsState.entriesFor = list.id; wordsState.editing = 0;
+          wordsState.offset = 0; wordsState.query = "";
+          renderWords(host);
+        }));
+      }
       actions.appendChild(rowBtn("试算", function () { previewList(status, list); }));
-      actions.appendChild(rowBtn("删除", function () { deleteList(host, list); }, "btn-danger"));
+      if (!isDetector) {
+        actions.appendChild(rowBtn("删除", function () { deleteList(host, list); }, "btn-danger"));
+      }
       tb.appendChild(tr);
     });
     table.appendChild(tb);
@@ -3233,7 +3317,7 @@
       "查看词表导入说明"));
     importer.body.classList.add("ui-stack");
     var box = importer.panel;
-    var sourceGrid = el("div", { class: "ui-form-grid" });
+    var sourceGrid = el("div", { class: "ui-form-stack" });
     sourceGrid.appendChild(uiField("导入文件", fileInput));
     sourceGrid.appendChild(uiField("导入内容", area));
     importer.body.appendChild(sourceGrid);
@@ -3289,6 +3373,7 @@
     call("apiGet", "words/lists", {}).then(function (r) {
       var rows = (r && r.data && r.data.lists) || [];
       rows.forEach(function (w) {
+        if (w.detector_type && w.detector_type !== "keyword") return;
         targetSel.appendChild(el("option", { value: String(w.id || "") },
           esc(String(w.name || "（未命名）") + "（" + Number(w.entry_count || 0) + " 条）")));
       });
@@ -3360,10 +3445,10 @@
 
     var replaceCb = el("input", { type: "checkbox" });
     replaceCb.classList.add("replaceCb");
-    var replaceLab = el("label", { class: "modal-line" });
+    var replaceLab = el("label", { class: "modal-line ui-check-card" });
     replaceLab.appendChild(replaceCb);
     replaceLab.appendChild(el("span", null,
-      " 用导入内容替换**目标表**的全部词条（默认只并入、不删除；替换不可恢复）"));
+      "用导入内容替换**目标表**的全部词条（默认只并入、不删除；替换不可恢复）"));
     var confirmed = await confirmDialog({
       title: "导入预演结果 —— 确认后才落库",
       lines: lines,
@@ -3399,20 +3484,25 @@
   /* 新建 / 编辑一份词表的表单。★ 后果与生效范围全部按 list_id 保存。 */
   function paintEditor(host, groups, existing, after, status, rerenderHost) {
     var list = existing || {};
-    var editor = uiPanel(existing ? ("编辑词表 · " + list.name) : "新建词表");
+    var isDetector = !!list.detector_type && list.detector_type !== "keyword";
+    var editor = uiPanel(
+      existing ? ((isDetector ? "编辑内置规则 · " : "编辑词表 · ") + list.name) : "新建词表"
+    );
     var wrap = editor.panel;
-    var basic = el("div", { class: "ui-form-grid" });
-    var matching = el("div", { class: "ui-form-grid" });
-    var actions = el("div", { class: "ui-form-grid" });
-    editor.body.appendChild(el("h4", null, "基本信息"));
+    editor.body.classList.add("ui-form-stack", "ui-form-stack-wide");
+    var basic = uiFieldGroup("基本信息");
+    var matching = uiFieldGroup("匹配与范围");
+    var actions = uiFieldGroup("命中处理");
     editor.body.appendChild(basic);
-    editor.body.appendChild(el("h4", null, "匹配与范围"));
     editor.body.appendChild(matching);
-    editor.body.appendChild(el("h4", null, "命中处理"));
     editor.body.appendChild(actions);
 
     var nameInput = el("input", { class: "nameInput", placeholder: "例如，广告与引流" });
     nameInput.value = String(list.name || "");
+    if (isDetector) {
+      nameInput.readOnly = true;
+      nameInput.setAttribute("aria-readonly", "true");
+    }
     basic.appendChild(uiField("词表名称", nameInput));
 
     // 启用开关 —— 提交**真实值**（原来写死 `enabled: true`，于是"停用"只能是只读展示，
@@ -3443,8 +3533,10 @@
     var currentLevel = (existing && list.match_level != null) ? String(list.match_level) : "-1";
     levelSel.value = levelSel.querySelector('option[value="' + currentLevel + '"]')
       ? currentLevel : "-1";
-    matching.appendChild(uiField("匹配档位", levelSel,
-      "跟随全局使用设置页默认档位。指定档位将固定用于本表。较高档位可归一化噪声、繁简与数字，提高匹配范围。"));
+    var levelField = uiField("匹配档位", levelSel,
+      "跟随全局使用设置页默认档位。指定档位将固定用于本表。较高档位可归一化噪声、繁简与数字，提高匹配范围。");
+    levelField.hidden = isDetector;
+    matching.appendChild(levelField);
 
     // 生效范围三选一
     var scopeSel = el("select", { class: "scopeSel" });
@@ -3518,9 +3610,12 @@
     // v0.71.0：图片文字本地 OCR（仅文字词表；图片黑名单表没有这个开关）。
     var ocrCb = el("input", { type: "checkbox" });
     ocrCb.classList.add("ocrCb");
-    ocrCb.checked = !!list.ocr_image_text;
+    ocrCb.checked = isDetector ? true : !!list.ocr_image_text;
+    ocrCb.disabled = isDetector;
     matching.appendChild(uiField("识别图片中的文字", ocrCb,
-      "图片在本地进行 OCR，识别文字用于本表匹配并入库供查询。请先在设置页确认 OCR 引擎就绪。"));
+      isDetector
+        ? "内置规则固定检测消息正文和图片 OCR 文本。"
+        : "图片在本地进行 OCR，识别文字用于本表匹配并入库供查询。请先在设置页确认 OCR 引擎就绪。"));
 
     // 严重度
     var sevInput = el("input", { type: "number", class: "sevInput", min: "0", max: "10", step: "1" });
@@ -3528,7 +3623,7 @@
     actions.appendChild(uiField("严重度（0–10）", sevInput, "用于违规记录，不受群处置阈值限制。"));
 
     var st = el("div", { class: "hint" });
-    var saveBtn = el("button", { class: "btn btn-primary btn-sm", type: "button" }, "保存词表");
+    var saveBtn = el("button", { class: "btn btn-primary btn-sm", type: "button" }, isDetector ? "保存规则" : "保存词表");
     var cancelBtn = el("button", { class: "btn btn-sm", type: "button" }, "取消");
     cancelBtn.addEventListener("click", function () { wordsState.editing = 0; after(); });
     saveBtn.addEventListener("click", async function () {
@@ -3547,12 +3642,12 @@
         mute_seconds: Number(muteInput.value || 0),
         severity: Number(sevInput.value || 10),
         global_scope: scopeSel.value === "global",
-        ocr_image_text: !!ocrCb.checked,
+        ocr_image_text: isDetector ? true : !!ocrCb.checked,
         targets: scopeSel.value === "targets" ? pickedTargets : []
       };
       /* ⚠️ 空串必须当"没选"而不是 0 —— 这里**不用** Number("")（它等于 0）。
        * 拿不到值就整个不发这个键 ⇒ 后端保持库里原值（不会把用户设过的档位冲掉）。 */
-      var levelText = levelSel.value == null ? "" : String(levelSel.value).trim();
+      var levelText = isDetector ? "" : (levelSel.value == null ? "" : String(levelSel.value).trim());
       if (levelText !== "") {
         var levelNum = parseInt(levelText, 10);
         if (!isNaN(levelNum)) body.match_level = levelNum;
@@ -3588,7 +3683,7 @@
     var clearBtn = el("button", { class: "btn btn-sm", type: "button" }, "清空搜索");
     var listHost = el("div");
     listHost.classList.add("ui-stack");
-    var row = el("div", { class: "ui-form-grid" });
+    var row = el("div", { class: "ui-form-row" });
     var searchField = uiField("搜索词条", searchInput);
     var searchActions = el("div", { class: "ui-actions" });
     searchActions.appendChild(searchBtn);
@@ -3682,6 +3777,427 @@
     refresh();
   }
 
+  /* ── 自定义正则（独立于文字词表）────────────────────────────── */
+  function regexActionChecks(box, item) {
+    var keys = [
+      ["recall", "撤回消息"], ["warn", "群内警告"], ["notify", "邮件通知管理员"],
+      ["mute", "禁言"]
+    ];
+    var result = {};
+    keys.forEach(function (pair) {
+      var cb = el("input", { type: "checkbox" });
+      cb.checked = !!item[pair[0]];
+      var lab = el("label");
+      lab.appendChild(cb);
+      lab.appendChild(el("span", null, " " + pair[1]));
+      box.appendChild(lab);
+      result[pair[0]] = cb;
+    });
+    return result;
+  }
+
+  function regexGroupPicker(box, groups, selected) {
+    var picked = {};
+    (selected || []).forEach(function (x) { picked[String(x)] = true; });
+    groups.forEach(function (g) {
+      var ref = String(g.group_ref || "");
+      var cb = el("input", { type: "checkbox" });
+      cb.setAttribute("data-group-ref", ref);
+      cb.checked = !!picked[ref];
+      var lab = el("label");
+      lab.appendChild(cb);
+      lab.appendChild(el("span", null, " " + (g.label || g.name || ref)));
+      box.appendChild(lab);
+    });
+  }
+
+  function regexSelectedTargets(box) {
+    var picked = [];
+    box.querySelectorAll("input").forEach(function (cb) {
+      if (cb.checked) picked.push(String(cb.getAttribute("data-group-ref") || ""));
+    });
+    return picked.filter(Boolean);
+  }
+
+  async function renderRegexLists(host) {
+    if (activeView && activeView !== "blacklist") return;
+    host.classList.add("ui-stack");
+    var res = await call("apiGet", "regexlists/list", {});
+    if (res.cancelled) return;
+    if (!res.ok) { host.replaceChildren(empty(res.message)); return; }
+    var data = res.data || {};
+    if (!data.ready) { host.replaceChildren(empty(data.message || "存储未就绪")); return; }
+    var lists = data.lists || [];
+    var groups = data.groups || [];
+    if (regexListState.rulesFor > 0) {
+      var active = lists.filter(function (x) { return Number(x.id) === Number(regexListState.rulesFor); })[0];
+      if (!active) { regexListState.rulesFor = 0; return renderRegexLists(host); }
+      host.replaceChildren(await paintRegexRules(active, host));
+      return;
+    }
+    if (regexListState.editing !== 0) {
+      var existing = regexListState.editing > 0
+        ? lists.filter(function (x) { return Number(x.id) === Number(regexListState.editing); })[0] : null;
+      paintRegexEditor(host, groups, existing || null, data, function () { renderRegexLists(host); });
+      return;
+    }
+    var panel = uiPanel("自定义正则", helpTip(
+      "规则组与文字词表、图片黑名单同级。每条正则按原样匹配当前提取文本，规则组拥有独立的生效范围、动作、严重度和图片 OCR 设置。", "查看自定义正则说明"));
+    panel.body.classList.add("ui-stack");
+    var status = el("div", { class: "hint", role: "status" });
+    var toolbar = el("div", { class: "ui-toolbar" });
+    var newBtn = el("button", { class: "btn btn-primary btn-sm", type: "button" }, "新建规则组");
+    var importBtn = el("button", { class: "btn btn-sm", type: "button" }, "导入");
+    var exportJson = el("button", { class: "btn btn-sm", type: "button" }, "导出 JSON");
+    var exportCsv = el("button", { class: "btn btn-sm", type: "button" }, "导出 CSV");
+    var toolbarActions = el("div", { class: "ui-actions" });
+    [newBtn, importBtn, exportJson, exportCsv].forEach(function (b) { toolbarActions.appendChild(b); });
+    toolbar.appendChild(toolbarActions);
+    panel.body.appendChild(toolbar);
+    panel.body.appendChild(status);
+    if (!data.hard_timeout) {
+      panel.body.appendChild(el("div", { class: "banner" },
+        "当前运行环境没有正则硬超时引擎，保存仍可用，但复杂表达式可能占用事件循环。请安装插件依赖 requirements.txt 中的 regex。"));
+    }
+    var importArea = el("div", { class: "ui-stack" });
+    importArea.hidden = true;
+    var importText = el("textarea", { rows: "5", placeholder: "粘贴自定义正则 JSON 或 CSV" });
+    var previewImportBtn = el("button", { class: "btn btn-sm", type: "button" }, "预演导入");
+    var applyImportBtn = el("button", { class: "btn btn-primary btn-sm", type: "button" }, "确认导入");
+    var importStatus = el("div", { class: "hint", role: "status" });
+    var importBar = el("div", { class: "ui-actions" });
+    importBar.appendChild(previewImportBtn);
+    importBar.appendChild(applyImportBtn);
+    importArea.appendChild(uiField("导入内容", importText));
+    importArea.appendChild(importBar);
+    importArea.appendChild(importStatus);
+    panel.body.appendChild(importArea);
+
+    var table = el("table");
+    table.appendChild(el("thead", null,
+      "<tr><th>规则组</th><th>规则数</th><th>生效范围</th><th>处置</th><th>开关</th><th>操作</th></tr>"));
+    var tb = el("tbody");
+    if (!lists.length) {
+      tb.appendChild(el("tr", null, '<td colspan="6" class="muted">还没有自定义正则规则组。</td>'));
+    }
+    lists.forEach(function (item) {
+      var scope = scopeInfoOf(item);
+      var tr = el("tr", null,
+        "<td><strong>" + esc(item.name) + "</strong>" +
+          '<div class="muted" style="font-size:11px">正则表达式</div></td>' +
+        "<td>" + Number(item.rule_count || 0) + "</td>" +
+        '<td><span class="tag ' + scope.cls + '">' + esc(scope.text) + "</span></td>" +
+        "<td>" + esc(effectSummaryOf(item)) + "</td>" +
+        "<td>" + (item.enabled ? '<span class="tag tag-ok">开</span>' : '<span class="tag">关</span>') + "</td><td></td>");
+      var ops = el("div", { class: "ui-actions" });
+      function addBtn(text, fn, cls) {
+        var b = el("button", { class: "btn btn-sm" + (cls ? " " + cls : ""), type: "button" }, text);
+        b.addEventListener("click", fn); ops.appendChild(b);
+      }
+      addBtn("编辑", function () { regexListState.editing = item.id; renderRegexLists(host); });
+      addBtn("规则", function () { regexListState.rulesFor = item.id; regexListState.offset = 0; regexListState.query = ""; renderRegexLists(host); });
+      addBtn("试算", async function () {
+        status.textContent = "试算中…";
+        var r = await call("apiGet", "regexlists/preview", { list_id: item.id });
+        if (!r.ok) { status.textContent = "试算失败：" + r.message; return; }
+        var d = r.data || {};
+        status.textContent = "扫描 " + Number(d.scanned || 0) + " 条历史，预计命中 " +
+          Number(d.hit_messages || 0) + " 条，超时消息 " + Number(d.timed_out || 0) + " 条。";
+      });
+      addBtn("删除", async function () {
+        var ok = await confirmDialog({
+          title: "删除正则规则组「" + item.name + "」？",
+          lines: ["将一并删除 " + Number(item.rule_count || 0) + " 条正则规则，此操作不可恢复。"],
+          confirmText: "确认删除", cancelText: "取消"
+        });
+        if (!ok) return;
+        var r = await call("apiPost", "regexlists/delete", { list_id: item.id });
+        if (!r.ok) { status.textContent = "删除失败：" + r.message; return; }
+        renderRegexLists(host);
+      }, "btn-danger");
+      tr.children[5].appendChild(ops); tb.appendChild(tr);
+    });
+    table.appendChild(tb);
+    var scroll = el("div", { class: "table-scroll" }); scroll.appendChild(table);
+    panel.body.appendChild(scroll);
+    newBtn.addEventListener("click", function () { regexListState.editing = -1; renderRegexLists(host); });
+    importBtn.addEventListener("click", function () { importArea.hidden = !importArea.hidden; });
+    previewImportBtn.addEventListener("click", async function () {
+      var r = await call("apiPost", "regexlists/import_preview", { content: importText.value });
+      if (!r.ok) { importStatus.textContent = "预演失败：" + r.message; return; }
+      var plans = (r.data && r.data.plans) || [];
+      importStatus.textContent = "将处理 " + plans.length + " 个规则组，其中 " +
+        plans.reduce(function (n, p) { return n + (p.valid || []).length; }, 0) + " 条有效规则，" +
+        plans.reduce(function (n, p) { return n + (p.invalid || []).length; }, 0) + " 条无效规则。";
+    });
+    applyImportBtn.addEventListener("click", async function () {
+      var r = await call("apiPost", "regexlists/import_apply", { content: importText.value });
+      if (!r.ok) { importStatus.textContent = "导入失败：" + r.message; return; }
+      var d = r.data || {};
+      importStatus.textContent = "导入完成，成功 " + Number((d.totals && d.totals.ok) || 0) +
+        " 组，失败 " + Number((d.totals && d.totals.failed) || 0) + " 组。";
+      renderRegexLists(host);
+    });
+    function doExport(fmt) {
+      call("apiPost", "regexlists/export", { format: fmt }).then(function (r) {
+        if (!r.ok) { status.textContent = "导出失败：" + r.message; return; }
+        var d = r.data || {};
+        if (!d.ready) { status.textContent = d.message || "导出失败"; return; }
+        downloadText(d.filename, d.mime, d.text);
+        status.textContent = "已导出 " + Number(d.count || 0) + " 个规则组。";
+      });
+    }
+    exportJson.addEventListener("click", function () { doExport("json"); });
+    exportCsv.addEventListener("click", function () { doExport("csv"); });
+    host.replaceChildren(panel.panel);
+  }
+
+  function paintRegexEditor(host, groups, existing, engineData, after) {
+    var item = existing || {};
+    var panel = uiPanel(existing ? ("编辑正则规则组 · " + item.name) : "新建正则规则组");
+    panel.panel.classList.add("ui-editor-panel");
+    panel.body.classList.add("ui-form-stack", "ui-form-stack-wide");
+    var status = el("div", { class: "hint", role: "status" });
+    var nameInput = el("input", { placeholder: "例如，推广引流正则" }); nameInput.value = item.name || "";
+    var enabled = el("input", { type: "checkbox" }); enabled.checked = item.enabled !== false;
+    var ocr = el("input", { type: "checkbox" }); ocr.checked = !!item.ocr_image_text;
+    var scope = el("select");
+    [["global", "全部群"], ["targets", "仅选定群"]].forEach(function (p) {
+      scope.appendChild(el("option", { value: p[0] }, p[1]));
+    });
+    scope.value = item.global_scope === false ? "targets" : "global";
+    var targetBox = el("div", { class: "checks ui-choice-list" });
+    regexGroupPicker(targetBox, groups, item.targets || []);
+    var targetField = uiField("选定群", targetBox); targetField.hidden = scope.value !== "targets";
+    scope.addEventListener("change", function () { targetField.hidden = scope.value !== "targets"; });
+    var effects = el("div", { class: "checks ui-choice-list" });
+    var effectMap = regexActionChecks(effects, item);
+    var muteInput = el("input", { type: "number", min: "0", step: "1" });
+    muteInput.value = String(Number(item.mute_seconds == null ? 600 : item.mute_seconds));
+    var severity = el("input", { type: "number", min: "0", max: "10", step: "1" });
+    severity.value = String(Number(item.severity == null ? 10 : item.severity));
+    var save = el("button", { class: "btn btn-primary btn-sm", type: "button" }, "保存规则组");
+    var cancel = el("button", { class: "btn btn-sm", type: "button" }, "取消");
+    cancel.addEventListener("click", function () { regexListState.editing = 0; after(); });
+    var basic = uiFieldGroup("基本信息");
+    basic.appendChild(uiField("规则组名称", nameInput));
+    basic.appendChild(uiField("启用", enabled));
+    basic.appendChild(uiField("生效范围", scope));
+    basic.appendChild(targetField);
+    var handling = uiFieldGroup("命中处理");
+    handling.appendChild(uiField("命中动作", effects, "全部留空时只记录违规。命中后跳过普通模型，并遵循审核总开关、时段、豁免和演练设置。"));
+    handling.appendChild(uiField("禁言时长（秒）", muteInput));
+    handling.appendChild(uiField("严重度（0–10）", severity));
+    var detection = uiFieldGroup("识别能力");
+    detection.appendChild(uiField("识别图片中的文字", ocr, "开启后，同一套正则同时匹配提取文本和图片 OCR 文本。"));
+    panel.body.appendChild(basic); panel.body.appendChild(handling); panel.body.appendChild(detection);
+    panel.body.appendChild(status);
+    var actions = el("div", { class: "ui-actions ui-panel-footer" }); actions.appendChild(save); actions.appendChild(cancel);
+    panel.panel.appendChild(actions);
+    save.addEventListener("click", async function () {
+      var name = nameInput.value.trim();
+      if (!name) { status.textContent = "请填写规则组名称。"; return; }
+      var body = {
+        list_id: existing ? existing.id : null, name: name, enabled: enabled.checked,
+        global_scope: scope.value === "global", targets: scope.value === "targets" ? regexSelectedTargets(targetBox) : [],
+        recall: effectMap.recall.checked, warn: effectMap.warn.checked, notify: effectMap.notify.checked,
+        mute: effectMap.mute.checked, mute_seconds: Number(muteInput.value || 0),
+        severity: Number(severity.value || 0), ocr_image_text: ocr.checked
+      };
+      var r = await call("apiPost", "regexlists/save", body);
+      if (!r.ok) { status.textContent = "保存失败：" + r.message; return; }
+      regexListState.editing = 0; after();
+    });
+    host.replaceChildren(panel.panel);
+  }
+
+  async function paintRegexRules(item, rootHost) {
+    var panel = uiPanel("正则规则 · " + item.name);
+    panel.body.classList.add("ui-stack");
+    var status = el("div", { class: "hint", role: "status" });
+    var back = el("button", { class: "btn btn-sm", type: "button" }, "返回自定义正则");
+    back.addEventListener("click", function () { regexListState.rulesFor = 0; renderRegexLists(rootHost); });
+    var area = el("textarea", { rows: "3", placeholder: "一行一条正则，按原样保存。可使用 (?i) 等内联标志。" });
+    var addBtn = el("button", { class: "btn btn-primary btn-sm", type: "button" }, "添加规则");
+    area.addEventListener("keydown", function (ev) {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") addBtn.click();
+    });
+    addBtn.addEventListener("click", async function () {
+      var r = await call("apiPost", "regexlists/rule_add", { list_id: item.id, text: area.value });
+      if (!r.ok) { status.textContent = "添加失败：" + r.message; return; }
+      status.textContent = "新增 " + Number(r.data.added || 0) + " 条，重复 " + Number(r.data.duplicate || 0) + " 条。";
+      area.value = ""; renderRegexLists(rootHost);
+    });
+    panel.body.appendChild(back);
+    panel.body.appendChild(uiField("添加规则", area, "Ctrl + Enter 可快速添加。单条最多 512 字符，每组最多 500 条。"));
+    var addBar = el("div", { class: "ui-actions" }); addBar.appendChild(addBtn); panel.body.appendChild(addBar);
+    panel.body.appendChild(status);
+    var sample = el("input", { placeholder: "输入一段测试文本，只做本地匹配，不发送到群" });
+    var testBtn = el("button", { class: "btn btn-sm", type: "button" }, "测试");
+    var testStatus = el("div", { class: "hint", role: "status" });
+    testBtn.addEventListener("click", async function () {
+      testStatus.textContent = "测试中…";
+      var r = await call("apiPost", "regexlists/test", { list_id: item.id, text: sample.value });
+      if (!r.ok) { testStatus.textContent = "测试失败：" + r.message; return; }
+      var d = r.data || {};
+      testStatus.textContent = d.matched
+        ? ("命中 " + Number((d.matched_rule_ids || []).length) + " 条，耗时 " + Number(d.elapsed_ms || 0).toFixed(2) + " ms。")
+        : (d.timed_out ? "匹配超时，未命中；该规则存在高回溯风险。" : "未命中，耗时 " + Number(d.elapsed_ms || 0).toFixed(2) + " ms。");
+    });
+    var testBar = el("div", { class: "ui-form-stack" }); testBar.appendChild(uiField("测试文本", sample));
+    panel.body.appendChild(testBar); panel.body.appendChild(testBtn); panel.body.appendChild(testStatus);
+    var res = await call("apiGet", "regexlists/rules", { list_id: item.id, offset: regexListState.offset, limit: regexListState.limit, q: regexListState.query });
+    if (!res.ok) { panel.body.appendChild(empty(res.message)); return panel.panel; }
+    var page = res.data || {};
+    var table = el("table");
+    table.appendChild(el("thead", null, "<tr><th style=\"width:65px\">#</th><th>正则表达式</th><th style=\"width:90px\">启用</th><th style=\"width:210px\">操作</th></tr>"));
+    var tb = el("tbody");
+    var rows = page.rules || [];
+    if (!rows.length) tb.appendChild(el("tr", null, '<td colspan="4" class="muted">还没有正则规则。</td>'));
+    rows.forEach(function (rule, index) {
+      var tr = el("tr");
+      tr.appendChild(el("td", { class: "muted" }, String(Number(regexListState.offset) + index + 1)));
+      var patternCell = el("td"); patternCell.appendChild(el("code", null, esc(rule.pattern)));
+      var toggleCell = el("td"); var cb = el("input", { type: "checkbox" }); cb.checked = !!rule.enabled;
+      cb.addEventListener("change", async function () {
+        var r = await call("apiPost", "regexlists/rule_toggle", { rule_id: rule.id, enabled: cb.checked });
+        if (!r.ok) { cb.checked = !cb.checked; status.textContent = "修改失败：" + r.message; }
+      });
+      cb.setAttribute("aria-label", "启用正则规则");
+      toggleCell.appendChild(wrapSwitch(cb));
+      var opCell = el("td"); var ops = el("div", { class: "ui-actions" });
+      var edit = el("button", { class: "btn btn-sm", type: "button" }, "编辑");
+      edit.addEventListener("click", function () {
+        if (regexListState.ruleEditing === rule.id) { regexListState.ruleEditing = 0; renderRegexLists(rootHost); return; }
+        regexListState.ruleEditing = rule.id; renderRegexLists(rootHost);
+      });
+      var del = el("button", { class: "btn btn-sm btn-danger", type: "button" }, "删除");
+      del.addEventListener("click", async function () {
+        var r = await call("apiPost", "regexlists/rule_remove", { rule_id: rule.id });
+        if (!r.ok) { status.textContent = "删除失败：" + r.message; return; }
+        renderRegexLists(rootHost);
+      });
+      ops.appendChild(edit); ops.appendChild(del); opCell.appendChild(ops);
+      if (regexListState.ruleEditing === rule.id) {
+        var input = el("input"); input.value = rule.pattern; input.style.width = "100%";
+        patternCell.replaceChildren(input);
+        var save = el("button", { class: "btn btn-sm btn-primary", type: "button" }, "保存");
+        save.addEventListener("click", async function () {
+          var r = await call("apiPost", "regexlists/rule_update", { rule_id: rule.id, pattern: input.value, enabled: cb.checked });
+          if (!r.ok) { status.textContent = "保存失败：" + r.message; return; }
+          regexListState.ruleEditing = 0; renderRegexLists(rootHost);
+        });
+        ops.replaceChildren(save);
+      }
+      tr.appendChild(patternCell); tr.appendChild(toggleCell); tr.appendChild(opCell); tb.appendChild(tr);
+    });
+    table.appendChild(tb); var scroll = el("div", { class: "table-scroll" }); scroll.appendChild(table); panel.body.appendChild(scroll);
+    return panel.panel;
+  }
+
+  /* ── 系统内置规则（代码实现，配置独立存放）──────────────────── */
+  async function renderBuiltinRules(host) {
+    if (activeView && activeView !== "blacklist") return;
+    host.classList.add("ui-stack");
+    var res = await call("apiGet", "builtinrules/list", {});
+    if (res.cancelled) return;
+    if (!res.ok) { host.replaceChildren(empty(res.message)); return; }
+    var data = res.data || {};
+    if (!data.ready) { host.replaceChildren(empty(data.message || "存储未就绪")); return; }
+    var rules = data.rules || [];
+    var groups = data.groups || [];
+    if (builtinRuleState.editing) {
+      var active = rules.filter(function (x) { return x.key === builtinRuleState.editing; })[0];
+      if (active) { paintBuiltinEditor(host, groups, active, function () { builtinRuleState.editing = ""; renderBuiltinRules(host); }); return; }
+      builtinRuleState.editing = "";
+    }
+    var panel = uiPanel("系统内置规则", helpTip(
+      "这些检测逻辑由插件代码提供，随插件版本更新。名称为 18位身份证号防护 的规则由专门代码校验号码并避免输出原始号码。", "查看系统内置规则说明"));
+    panel.body.classList.add("ui-stack", "ui-form-stack");
+    var status = el("div", { class: "hint", role: "status" });
+    panel.body.appendChild(el("div", { class: "callout" },
+      "系统内置规则不能在这里新建或删除。你可以配置启用状态、生效范围、严重度和命中动作。"));
+    rules.forEach(function (rule) {
+      var scope = scopeInfoOf(rule);
+      var card = uiPanel(rule.name + " · v" + rule.version, helpTip(rule.description || "", "查看规则说明"));
+      card.body.classList.add("ui-stack");
+      card.body.appendChild(el("div", null, esc(rule.description || "")));
+      card.body.appendChild(el("div", { class: "hint" }, "检测对象：" + esc(rule.input_description || "由插件声明")));
+      var meta = el("div", { class: "ui-actions" });
+      meta.appendChild(el("span", { class: "tag " + (rule.enabled ? "tag-ok" : "") }, rule.enabled ? "已启用" : "未启用"));
+      meta.appendChild(el("span", { class: "tag " + scope.cls }, scope.text));
+      meta.appendChild(el("span", { class: "tag" }, effectSummaryOf(rule)));
+      card.body.appendChild(meta);
+      var ops = el("div", { class: "ui-actions" });
+      var edit = el("button", { class: "btn btn-sm btn-primary", type: "button" }, "配置");
+      edit.addEventListener("click", function () { builtinRuleState.editing = rule.key; renderBuiltinRules(host); });
+      var preview = el("button", { class: "btn btn-sm", type: "button" }, "试算近期历史");
+      preview.addEventListener("click", async function () {
+        status.textContent = "试算中…";
+        var r = await call("apiGet", "builtinrules/preview", { rule_key: rule.key });
+        if (!r.ok) { status.textContent = "试算失败：" + r.message; return; }
+        var d = r.data || {};
+        status.textContent = "扫描 " + Number(d.scanned || 0) + " 条历史，预计命中 " + Number(d.hit_messages || 0) + " 条。";
+      });
+      ops.appendChild(edit); ops.appendChild(preview); card.body.appendChild(ops);
+      panel.body.appendChild(card.panel);
+    });
+    panel.body.appendChild(status);
+    host.replaceChildren(panel.panel);
+  }
+
+  function paintBuiltinEditor(host, groups, rule, done) {
+    var panel = uiPanel("配置内置规则 · " + rule.name);
+    panel.panel.classList.add("ui-editor-panel");
+    panel.body.classList.add("ui-form-stack", "ui-form-stack-wide");
+    var status = el("div", { class: "hint", role: "status" });
+    panel.body.appendChild(el("div", { class: "callout" }, rule.description || ""));
+    var enabled = el("input", { type: "checkbox" }); enabled.checked = !!rule.enabled;
+    var scope = el("select");
+    [["global", "全部群"], ["targets", "仅选定群"]].forEach(function (p) {
+      scope.appendChild(el("option", { value: p[0] }, p[1]));
+    });
+    scope.value = rule.global_scope ? "global" : "targets";
+    var targetBox = el("div", { class: "checks ui-choice-list" });
+    regexGroupPicker(targetBox, groups, rule.targets || []);
+    var targetField = uiField("选定群", targetBox); targetField.hidden = scope.value !== "targets";
+    scope.addEventListener("change", function () { targetField.hidden = scope.value !== "targets"; });
+    var effectBox = el("div", { class: "checks ui-choice-list" });
+    var effects = regexActionChecks(effectBox, rule);
+    var severity = el("input", { type: "number", min: "0", max: "10" });
+    severity.value = String(Number(rule.severity == null ? 10 : rule.severity));
+    var muteInput = el("input", { type: "number", min: "0" });
+    muteInput.value = String(Number(rule.mute_seconds == null ? 600 : rule.mute_seconds));
+    var basic = uiFieldGroup("生效与范围");
+    basic.appendChild(uiField("启用", enabled));
+    basic.appendChild(uiField("生效范围", scope));
+    basic.appendChild(targetField);
+    var handling = uiFieldGroup("命中处理");
+    handling.appendChild(uiField("命中动作", effectBox, "全部留空时只记录违规。"));
+    handling.appendChild(uiField("严重度（0–10）", severity));
+    handling.appendChild(uiField("禁言时长（秒）", muteInput));
+    panel.body.appendChild(basic); panel.body.appendChild(handling);
+    panel.body.appendChild(el("div", { class: "hint" },
+      "检测内容与行为由代码固定。OCR：" + (rule.requires_ocr ? "固定检查正文和图片 OCR 文本" : "由规则声明") + "。"));
+    var save = el("button", { class: "btn btn-primary btn-sm", type: "button" }, "保存配置");
+    var cancel = el("button", { class: "btn btn-sm", type: "button" }, "取消");
+    cancel.addEventListener("click", done);
+    save.addEventListener("click", async function () {
+      var r = await call("apiPost", "builtinrules/save", {
+        rule_key: rule.key, enabled: enabled.checked, global_scope: scope.value === "global",
+        targets: scope.value === "targets" ? regexSelectedTargets(targetBox) : [],
+        recall: effects.recall.checked, warn: effects.warn.checked,
+        notify: effects.notify.checked, mute: effects.mute.checked,
+        mute_seconds: Number(muteInput.value || 0), severity: Number(severity.value || 0)
+      });
+      if (!r.ok) { status.textContent = "保存失败：" + r.message; return; }
+      done();
+    });
+    panel.body.appendChild(status);
+    var bar = el("div", { class: "ui-actions ui-panel-footer" }); bar.appendChild(save); bar.appendChild(cancel);
+    panel.panel.appendChild(bar);
+    host.replaceChildren(panel.panel);
+  }
   /* 单表试算（只读）：生效条数 + 近期历史预计命中。结果写进状态行。 */
   async function previewList(status, list) {
     status.textContent = "试算中…";
@@ -3689,6 +4205,13 @@
     if (!res.ok) { status.textContent = "试算失败：" + res.message; return; }
     var d = res.data || {};
     if (!d.ready) { status.textContent = d.message || "试算失败（存储未就绪？）"; return; }
+    if (d.detector_type === "id_card_18") {
+      var builtinText = "「" + list.name + "」为内置规则；近 " + Number(d.scanned || 0) +
+        " 条历史正文预计命中 " + Number(d.hit_messages || 0) + " 条" +
+        (d.capped ? "（**只扫描了前 " + Number(d.scanned || 0) + " 条**）" : "") + "。";
+      status.textContent = builtinText;
+      return;
+    }
     var text = "「" + list.name + "」生效 " + Number(d.effective_count || 0) + " 条" +
       (d.truncated ? "（**已截断**，超出的词不参与匹配）" : "") +
       "；近 " + Number(d.scanned || 0) + " 条历史预计命中 " + Number(d.hit_messages || 0) + " 条" +
@@ -3799,7 +4322,7 @@
     }
 
     // 群筛选下拉
-    var row = el("div", { class: "ui-form-grid" });
+    var row = el("div", { class: "ui-filter-grid" });
     var groupSel = el("select");
     groupSel.appendChild(el("option", { value: "" }, "全部群"));
     setGroupOption(groupSel, evState.group_ref, evState.group_ref);
@@ -3970,7 +4493,7 @@
     }
     var wrap = themePanel.body;
     wrap.classList.add("ui-stack");
-    var basic = el("div", { class: "ui-form-grid" });
+    var basic = uiFieldGroup("");
     wrap.appendChild(basic);
 
     var controls = [];
@@ -3989,8 +4512,7 @@
       controls.push(ctl);
       var g = String(f.group || "其他");
       if (!grouped[g]) {
-        var box = el("div", { class: "ui-form-grid" });
-        box.appendChild(el("h4", { class: "ui-field-wide" }, esc(g)));
+        var box = uiFieldGroup(g);
         grouped[g] = box;
         groupOrder.push(box);
         adv.appendChild(box);
@@ -4000,6 +4522,12 @@
     var advCount = validRows(theme.advanced).length;
 
     var status = el("div", { class: "hint", role: "status", "aria-live": "polite" });
+    function markDirty() {
+      wrap.setAttribute("data-dirty", "true");
+      status.textContent = "有未保存修改。";
+    }
+    wrap.addEventListener("input", markDirty);
+    wrap.addEventListener("change", markDirty);
     /* ★ v0.67.3：「超过建议值」的提醒**单独一块**，不塞进 status 那一行。
      * 塞一起的话，用户看到的仍是一行字，很容易读成"又没保存成功"；
      * 而这件事的性质是"已经存好了，只是提醒你一句"。 */
@@ -4035,6 +4563,7 @@
           failuresText(failed, d.failed_detail);
         return;
       }
+      wrap.removeAttribute("data-dirty");
       status.textContent = "已保存 " + saved + " 项，立即生效。" +
         (restart.length
           ? "其中 " + restart.length + " 项要**重启 AstrBot** 才生效（已在字段上标注）。"
@@ -4222,6 +4751,8 @@
     return assetPanel.panel;
   }
 
+  var settingsUiState = { category: "operation" };
+
   async function renderSettings(host) {
     if (activeView && activeView !== "settings") return;
     host.classList.add("ui-stack");
@@ -4236,8 +4767,23 @@
       host.replaceChildren(empty("设置清单没有返回可用字段。请刷新页面；若问题持续，请检查插件启动日志。"));
       return;
     }
+    var categories = [
+      { id: "operation", label: "运行与范围", note: "插件总开关、平台实例与豁免范围", themes: ["basic", "scope"] },
+      { id: "local", label: "本地规则与 OCR", note: "词表、正则、图片哈希、OCR 与去重", themes: ["keyword", "channels", "wordlist", "vision", "dedup"] },
+      { id: "model", label: "模型与上下文", note: "判定模型、上下文与注入防护", themes: ["judge", "context"] },
+      { id: "dispatch", label: "处置与通知", note: "普通违规动作、阈值与通知策略", themes: ["enforce", "notify"] },
+      { id: "system", label: "系统与维护", note: "运行上限、存储、绑定与入群审批", themes: ["runtime", "storage", "binding", "join"] }
+    ];
+    var panelsByCategory = Object.create(null);
+    categories.forEach(function (category) { panelsByCategory[category.id] = []; });
+    function categoryOfTheme(themeId) {
+      for (var i = 0; i < categories.length; i += 1) {
+        if (categories[i].themes.indexOf(String(themeId)) >= 0) return categories[i].id;
+      }
+      return "system";
+    }
     var nodes = [];
-    var settingsLinks = el("div", { class: "ui-actions", style: "margin-bottom:20px" });
+    var settingsLinks = el("div", { class: "ui-actions", style: "margin-bottom:16px" });
     if ((page.groupScoped || []).length) {
       settingsLinks.appendChild(viewButton("群策略", "groups"));
     }
@@ -4246,10 +4792,9 @@
     if (movedTo.length) {
       settingsLinks.appendChild(viewButton("邮件设置", "notify"));
     }
-    if (settingsLinks.children.length) nodes.push(settingsLinks);
     page.themes.forEach(function (theme) {
       // 没有任何基础项的主题（例如「运行参数与安全上限」全是高级项）也要能打开
-      nodes.push(buildThemeForm(theme, {}));
+      panelsByCategory[categoryOfTheme(theme.id)].push(buildThemeForm(theme, {}));
     });
     //: ★ v0.72.0：OCR 引擎按需安装/卸载；不把三引擎塞进插件 zip。
     if ((page.ocrStatus || []).length) {
@@ -4342,13 +4887,59 @@
       ocrBox.appendChild(ocrRows);
       ocrBox.appendChild(ocrBar);
       ocrBox.appendChild(engineStatus);
-      nodes.push(ocrPanel.panel);
+      panelsByCategory.local.push(ocrPanel.panel);
     }
     //: ★ v0.69.0：高级文本资产（繁简补充表）—— 缺失 / 空数组时整块不渲染（旧后端兼容）。
     (page.userAssets || []).forEach(function (asset) {
       var assetEditor = buildUserAssetEditor(asset);
-      if (assetEditor) nodes.push(assetEditor);
+      if (assetEditor) panelsByCategory.system.push(assetEditor);
     });
+
+    categories.forEach(function (category) {
+      panelsByCategory[category.id] = (panelsByCategory[category.id] || []).filter(Boolean);
+    });
+    var visibleCategories = categories.filter(function (category) {
+      return panelsByCategory[category.id].length > 0;
+    });
+    var wantedCategory = settingsUiState.category;
+    if (!visibleCategories.some(function (category) { return category.id === wantedCategory; })) {
+      wantedCategory = visibleCategories.length ? visibleCategories[0].id : "";
+    }
+    settingsUiState.category = wantedCategory;
+    if (!visibleCategories.length) {
+      host.replaceChildren(empty("没有可显示的设置分组。"));
+      return;
+    }
+    var layout = el("div", { class: "ui-settings-layout" });
+    var localNav = el("nav", { class: "ui-local-nav", "aria-label": "设置分类" });
+    var content = el("div", { class: "ui-settings-content ui-stack" });
+    var panes = Object.create(null);
+    visibleCategories.forEach(function (category) {
+      var navBtn = el("button", {
+        class: "ui-local-nav-item", type: "button",
+        "aria-pressed": String(category.id === wantedCategory)
+      });
+      navBtn.appendChild(el("strong", null, esc(category.label)));
+      navBtn.appendChild(el("span", null, esc(category.note)));
+      navBtn.addEventListener("click", function () { selectSettingsCategory(category.id); });
+      localNav.appendChild(navBtn);
+      var pane = el("section", { class: "ui-settings-pane", "aria-label": category.label });
+      pane.hidden = category.id !== wantedCategory;
+      (panelsByCategory[category.id] || []).forEach(function (panelNode) { pane.appendChild(panelNode); });
+      panes[category.id] = pane;
+      content.appendChild(pane);
+    });
+    function selectSettingsCategory(categoryId) {
+      settingsUiState.category = categoryId;
+      localNav.querySelectorAll(".ui-local-nav-item").forEach(function (btn, index) {
+        btn.setAttribute("aria-pressed", String(visibleCategories[index].id === categoryId));
+      });
+      Object.keys(panes).forEach(function (id) { panes[id].hidden = id !== categoryId; });
+    }
+    layout.appendChild(localNav);
+    layout.appendChild(content);
+    nodes.push(settingsLinks);
+    nodes.push(layout);
     host.replaceChildren.apply(host, nodes);
   }
 
@@ -4415,6 +5006,7 @@
     var smtpPanel = uiPanel("SMTP 设置", helpTip(
       "服务器示例为 smtp.qq.com:465、smtp.163.com:465、smtp.gmail.com:465。使用邮箱提供的 SMTP 授权码。465 端口使用 SSL，其他端口按 TLS 选项连接。",
       "查看 SMTP 配置说明"));
+    smtpPanel.panel.classList.add("ui-editor-panel");
     smtpPanel.body.classList.add("ui-stack");
     smtpPanel.body.appendChild(formHost);
     var currentDetails = el("details");
@@ -4814,14 +5406,12 @@
     var groups = imageListState.groups || [];
     var editor = uiPanel(isNew ? "新建图片黑名单表" : ("编辑图片表 · " + list.name));
     var wrap = editor.panel;
-    var basic = el("div", { class: "ui-form-grid" });
-    var matching = el("div", { class: "ui-form-grid" });
-    var actions = el("div", { class: "ui-form-grid" });
-    editor.body.appendChild(el("h4", null, "基本信息与范围"));
+    editor.body.classList.add("ui-form-stack", "ui-form-stack-wide");
+    var basic = uiFieldGroup("基本信息与范围");
+    var matching = uiFieldGroup("图片匹配");
+    var actions = uiFieldGroup("命中处理");
     editor.body.appendChild(basic);
-    editor.body.appendChild(el("h4", null, "图片匹配"));
     editor.body.appendChild(matching);
-    editor.body.appendChild(el("h4", null, "命中处理"));
     editor.body.appendChild(actions);
 
     // ---- 名字 ----------------------------------------------------------
@@ -5000,7 +5590,7 @@
     var box = entriesPanel.panel;
 
     // 添加：选图 + 备注（走后端的两步：预演拿哈希 → 落库）
-    var addRow = el("div", { class: "ui-form-grid" });
+    var addRow = el("div", { class: "ui-form-row" });
     var fileInput = el("input", { type: "file", accept: "image/*" });
     var noteInput = el("input", { placeholder: "例如，刷屏表情包" });
     var addBtn = el("button", { class: "btn btn-primary btn-sm", type: "button" }, "添加图片");
@@ -5164,7 +5754,7 @@
       "查看图片导入说明"));
     var box = importer.panel;
 
-    var row = el("div", { class: "ui-form-grid" });
+    var row = el("div", { class: "ui-form-stack" });
     var select = el("select", { title: "导入到哪张表" });
     //: ⚠️ 默认落到第一张（= 「全局拉黑」）是危险的：一次回车就把图拉进**所有群**。
     //: 破坏面大的选择必须有明确的一次点击 —— 不替用户猜。
@@ -5362,7 +5952,7 @@
     }).map(function (line) { return line.slice(0, 2000); }) : [];
     if (typeof d.permission_rule === "string") triggerLines.push(d.permission_rule.slice(0, 4000));
     var catalog = uiPanel("命令目录", helpTip(triggerLines.join("\n"), "查看命令触发方式与权限"));
-    var filters = el("div", { class: "ui-form-grid command-filters" });
+    var filters = el("div", { class: "ui-filter-grid command-filters" });
     var search = el("input", { type: "search", placeholder: "搜索命令、用途或别名", maxlength: "256" });
     var permission = el("select");
     [["all", "全部"], ["public", "所有成员"], ["admin", "管理员"]].forEach(function (pair) {
@@ -5670,7 +6260,7 @@
       "判定模型沿用所选群的配置，未指定群时使用全局默认。测试结果包含完整提示词、待审内容、模型回复与诊断。",
       "查看测试范围与模型来源"));
     context.body.classList.add("ui-stack");
-    var contextGrid = el("div", { class: "ui-form-grid" });
+    var contextGrid = el("div", { class: "ui-form-stack" });
 
     // ★ 模式选择。**模式说明是本页最容易让人读错结论的地方** ——
     //   两种模式给出的结论含义不同，先把差别写清，后面的数字才有意义。
@@ -5699,7 +6289,7 @@
     var inputPanel = uiPanel("消息内容", helpTip(
       "支持文字、上传图片和图片地址。最多 12 张图片，单张不超过 10MB，总量不超过 20MB。纯图测试可留空正文。",
       "查看图片与输入限制"));
-    var box = el("div", { class: "ui-form-grid" });
+    var box = el("div", { class: "ui-form-stack" });
     var textArea = el("textarea", { rows: "6" });
     textArea.setAttribute("placeholder", "粘贴一条群消息内容…");
     var textField = uiField("待测内容", textArea);
@@ -6129,7 +6719,7 @@
 
   function rawFilterRow(onQuery) {
     var filterPanel = uiPanel("筛选记录");
-    var row = el("div", { class: "ui-form-grid" });
+    var row = el("div", { class: "ui-filter-grid" });
 
     var groupSel = el("select");
     groupSel.appendChild(el("option", { value: "" }, "全部群"));
@@ -6689,7 +7279,7 @@
       "各类数据支持的清理范围由后端决定。清除全部历史数据需要确认词，缓存清理会让内容重新接受审核。使用审计有独立保留期。词表、图片黑名单、群策略与绑定请到对应页面管理。",
       "查看数据清理说明"));
     scopePanel.body.classList.add("ui-stack");
-    var cbox = el("div", { class: "ui-form-grid" });
+    var cbox = el("div", { class: "ui-form-stack" });
     var cinput = el("input", { type: "text", placeholder: String(d.confirm_word || "DELETE") });
     cinput.value = purgeConfirm;
     cinput.addEventListener("input", function () { purgeConfirm = cinput.value; });
@@ -6983,7 +7573,7 @@
       ? helpTip(d.notice, "查看成员名录来源与覆盖范围") : null;
     var filters = uiPanel("查找成员", memberHelp);
     filters.panel.classList.add("member-filters");
-    var grow = el("div", { class: "ui-form-grid member-filter-grid" });
+    var grow = el("div", { class: "ui-filter-grid member-filter-grid" });
     var gsel = el("select");
     gsel.appendChild(el("option", { value: "" }, "选择一个群"));
     groups.forEach(function (g) {
@@ -7536,9 +8126,9 @@
       var extra = el("div");
       extra.appendChild(el("p", { class: "modal-line" }, "拒绝原因（随平台请求提交，可留空；最多 64 字，超出会被截断）："));
       extra.appendChild(reasonInput);
-      var blackLine = el("label");
+      var blackLine = el("label", { class: "ui-check-card" });
       blackLine.appendChild(blackBox);
-      blackLine.appendChild(el("span", null, " 同时拉黑这个人（默认不勾）"));
+      blackLine.appendChild(el("span", null, "同时拉黑这个人（默认关闭）"));
       extra.appendChild(blackLine);
       var go = await confirmDialog({
         title: "拒绝「" + (row.username || row.member_ref || "这条申请") + "」的入群申请？",
@@ -7667,7 +8257,7 @@
     var context = uiPanel("操作上下文", helpTip(contextHelp,
       "查看操作上下文说明"));
     context.body.classList.add("ui-stack");
-    var pick = el("div", { class: "ui-form-grid" });
+    var pick = el("div", { class: "ui-filter-grid" });
     var sel = el("select");
     sel.appendChild(el("option", { value: "" }, "（先选一个群）"));
     (d.groups || []).forEach(function (g) {
@@ -7745,7 +8335,7 @@
         categorySections.forEach(function (section) { section.node.hidden = section.name !== opsState.category; });
       }
       categorySelect.addEventListener("change", showCategory);
-      var categoryToolbar = el("div", { class: "ui-form-grid" });
+      var categoryToolbar = el("div", { class: "ui-filter-grid" });
       categoryToolbar.appendChild(uiField("操作类别", categorySelect));
       workspace.body.appendChild(categoryToolbar);
       categorySections.forEach(function (section) { workspace.body.appendChild(section.node); });
@@ -8272,7 +8862,7 @@
       header.appendChild(noteBox);
     }
 
-    var form = el("div", { class: "ui-form-grid" });
+    var form = el("div", { class: "ui-form-stack" });
     body.appendChild(form);
     var inputs = Object.create(null);
     var strictConfirmInput = null;
@@ -8781,7 +9371,7 @@
     var area = el("div", { class: "ui-stack" });
     area.hidden = true;
     var boxes = Object.create(null);
-    var choices = el("div", { class: "ui-form-grid", role: "group", "aria-label": "批量执行目标群" });
+    var choices = el("div", { class: "ui-choice-list", role: "group", "aria-label": "批量执行目标群" });
     (page.groups || []).forEach(function (g) {
       var cb = el("input", { type: "checkbox" });
       cb.value = g.group_ref;
@@ -9030,7 +9620,7 @@
     }
 
     var filterPanel = uiPanel("筛选审计记录");
-    var form = el("div", { class: "ui-form-grid" });
+    var form = el("div", { class: "ui-filter-grid admin-audit-filters" });
     var sinceInput = el("input", { type: "date" });
     sinceInput.value = adminAuditState.since;
     var untilInput = el("input", { type: "date" });
@@ -9059,15 +9649,21 @@
       statusSelect.appendChild(el("option", { value: entry[0] }, entry[1]));
     });
     statusSelect.value = adminAuditState.status;
-    form.appendChild(uiField("开始日期", sinceInput));
-    form.appendChild(uiField("结束日期", untilInput));
-    var groupField = uiField("群标识", groupPicker);
+    var sinceField = uiField("开始日期", sinceInput); sinceField.classList.add("ui-span-3");
+    var untilField = uiField("结束日期", untilInput); untilField.classList.add("ui-span-3");
+    var groupField = uiField("群标识", groupPicker); groupField.classList.add("ui-span-6");
     groupField.appendChild(groupHint);
+    var sourceField = uiField("来源", sourceSelect); sourceField.classList.add("ui-span-3");
+    var actionField = uiField("命令或操作", actionInput); actionField.classList.add("ui-span-3");
+    var actorField = uiField("操作者标识", actorInput); actorField.classList.add("ui-span-3");
+    var statusField = uiField("结果", statusSelect); statusField.classList.add("ui-span-3");
+    form.appendChild(sinceField);
+    form.appendChild(untilField);
+    form.appendChild(sourceField);
+    form.appendChild(statusField);
     form.appendChild(groupField);
-    form.appendChild(uiField("来源", sourceSelect));
-    form.appendChild(uiField("命令或操作", actionInput));
-    form.appendChild(uiField("操作者标识", actorInput));
-    form.appendChild(uiField("结果", statusSelect));
+    form.appendChild(actionField);
+    form.appendChild(actorField);
     var actions = el("div", { class: "ui-actions admin-audit-filter-actions" });
     var searchBtn = el("button", { class: "btn btn-primary", type: "button" }, "查询");
     var resetBtn = el("button", { class: "btn", type: "button" }, "重置筛选");
@@ -9413,6 +10009,7 @@
     //: `words` / `images` 仍然保留：容器缺失时 `activate()` 会回落到老路径
     //: （见那里的说明）—— 它们不是死键，是兼容通道。
     blacklist: renderBlacklist, words: renderWords, images: renderImages,
+    regex: renderRegexLists, builtin: renderBuiltinRules,
     commands: renderCommands,
     settings: renderSettings, notify: renderNotify, selftest: renderSelftest,
     purge: renderPurge, relay: renderRelay, ops: renderOps, evidence: renderEvidence,
@@ -9431,7 +10028,7 @@
       "两种模型调用模式互斥。总时间预算包含普通线路、并行候补和兜底，不会给它们各自再追加一份预算。"],
     "admin-audit": ["使用审计", "汇总群内命令与控制台操作记录",
       "记录按固定时间范围查询，每页最多 50 条。列表不读取或保存命令正文和发送消息内容。"],
-    blacklist: ["内容黑名单", "管理文字规则与图片黑名单", ""],
+    blacklist: ["内容黑名单", "管理文字词表、图片黑名单、自定义正则和系统内置规则", ""],
     members: ["群成员", "查看近期发言成员及其角色观测记录",
       "成员名录按近期收到的群消息积累，不代表完整群名单。角色是最近观测值，页面会标出观测时间。"],
     commands: ["群内命令", "查看可用命令和操作权限", ""],
@@ -9484,7 +10081,9 @@
     //: 老书签、`refreshAll` 的旧状态、以及几支按 `activate("words")` 写的探针
     //: 都还可能出现这两个词 —— 映射过去并选中对应分段，不让它们"点了没反应"。
     var sub = "";
-    if (view === "words" || view === "images") { sub = view; view = "blacklist"; }
+    if (view === "words" || view === "images" || view === "regex" || view === "builtin") {
+      sub = view; view = "blacklist";
+    }
     if (!RENDERERS[view]) return;
     if (!force && activeView === view && Object.keys(activeReadRequests).length) return;
     if (force || activeView !== view) resetPagedReadState(view);

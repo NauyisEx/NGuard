@@ -27,6 +27,7 @@ from typing import Any, Mapping
 
 from core import wordlist_norm as wn
 from core.log import get_logger
+from core.wordlist_detectors import is_id_card_detector
 
 _log = get_logger()
 
@@ -385,9 +386,23 @@ async def build_import_preview(
     if not parsed["records"]:
         return {"ready": False, "message": "导入内容里没有找到任何词条"}
     try:
-        existing_defs = {str(d.get("name") or ""): d for d in await store.list_defs()}
+        all_defs = [dict(d) for d in await store.list_defs()]
     except Exception as exc:
         return {"ready": False, "message": f"读取现有词表失败：{type(exc).__name__}"}
+    detectors = [d for d in all_defs if is_id_card_detector(d)]
+    detector_names = {str(d.get("name") or "") for d in detectors}
+    if any(str(rec.get("name") or "").strip() in detector_names for rec in parsed["records"]):
+        return {"ready": False, "message": "内置规则不参与词条导入"}
+    if target_list_id not in (None, "", 0, "0"):
+        try:
+            wanted = int(target_list_id)
+        except (TypeError, ValueError):
+            wanted = -1
+        if any(int(d.get("id") or 0) == wanted for d in detectors):
+            return {"ready": False, "message": "内置规则不能作为词条导入目标"}
+    existing_defs = {
+        str(d.get("name") or ""): d for d in all_defs if not is_id_card_detector(d)
+    }
 
     plans: list[dict[str, Any]] = []
     all_words: list[str] = []
@@ -534,9 +549,23 @@ async def apply_import(
         return {"ready": False, "message": "导入内容里没有找到任何词条"}
     try:
         # 不信前端：以落库当刻的库为准重新算 名字 → id
-        existing_defs = {str(d.get("name") or ""): d for d in await store.list_defs()}
+        all_defs = [dict(d) for d in await store.list_defs()]
     except Exception as exc:
         return {"ready": False, "message": f"读取现有词表失败：{type(exc).__name__}"}
+    detectors = [d for d in all_defs if is_id_card_detector(d)]
+    detector_names = {str(d.get("name") or "") for d in detectors}
+    if any(str(rec.get("name") or "").strip() in detector_names for rec in parsed["records"]):
+        return {"ready": False, "message": "内置规则不参与词条导入"}
+    if target_list_id not in (None, "", 0, "0"):
+        try:
+            wanted = int(target_list_id)
+        except (TypeError, ValueError):
+            wanted = -1
+        if any(int(d.get("id") or 0) == wanted for d in detectors):
+            return {"ready": False, "message": "内置规则不能作为词条导入目标"}
+    existing_defs = {
+        str(d.get("name") or ""): d for d in all_defs if not is_id_card_detector(d)
+    }
 
     results: list[dict[str, Any]] = []
     added = removed_total = invalid_total = 0

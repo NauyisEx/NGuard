@@ -37,6 +37,7 @@ from typing import Mapping
 
 from .. import keys
 from ..ducktype import is_action_result
+from ..wordlist_detectors import public_wordlist_category
 from ..models import (
     CODE_DRY_RUN,
     CODE_FAILED,
@@ -162,7 +163,7 @@ def render_template(template: object, ctx: ActionContext) -> str:
         "qq": ctx.envelope.sender_ref,
         # ★ 群内只给**类目**：原文 / 命中词一律不进群（见模块 docstring 的安全底线）。
         "reason": _public_reason(ctx),
-        "category": ctx.decision.category or "违规内容",
+        "category": _public_category(ctx) or "违规内容",
         "severity": str(ctx.decision.severity),
         "group": ctx.envelope.group_ref,
     }
@@ -183,6 +184,14 @@ _MIN_LEAK_LEN = 8
 _REDACTED = "〔内容已隐去〕"
 
 
+def _public_category(ctx: ActionContext) -> str:
+    """内置敏感检测器命中时，群内只显示模糊的「个人信息防护」。"""
+    special = public_wordlist_category(getattr(ctx, "materials", None))
+    if special:
+        return special
+    return str(getattr(ctx.decision, "category", "") or "").strip()
+
+
 def _public_reason(ctx: ActionContext) -> str:
     """群内可见的"原因" —— **只给类目，不给实例**。
 
@@ -198,8 +207,7 @@ def _public_reason(ctx: ActionContext) -> str:
 
     群内退化为**类目级**描述；具体细节留给日志与管理员邮件。
     """
-    category = str(getattr(ctx.decision, "category", "") or "").strip()
-    return category or "违反群规"
+    return _public_category(ctx) or "违反群规"
 
 
 def _leak_sources(ctx: ActionContext) -> tuple[str, ...]:

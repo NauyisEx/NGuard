@@ -232,12 +232,17 @@ def build_wordlist_handlers(
         getter = getattr(store, "get_def", None)
         if callable(getter):
             try:
-                if await getter(list_id) is None:
-                    return json_err(f"词表不存在：{list_id}")
+                current = await getter(list_id)
             except Exception:
-                pass
+                current = None
+            if current is None:
+                return json_err(f"词表不存在：{list_id}")
+            if isinstance(current, Mapping) and str(current.get("detector_type") or "") not in ("", "keyword"):
+                return json_err("内置规则不能删除")
         try:
             removed = int(await store.delete_def(list_id))
+        except ValueError as exc:
+            return json_err(str(exc))
         except Exception as exc:
             return json_err(f"删除失败：{type(exc).__name__}", 503)
         _notify_changed(services)
@@ -255,8 +260,18 @@ def build_wordlist_handlers(
             return json_err("list_id 不能为空")
         if not word:
             return json_err("word 不能为空")
+        getter = getattr(store, "get_def", None)
+        if callable(getter):
+            try:
+                current = await getter(list_id)
+            except Exception:
+                current = None
+            if isinstance(current, Mapping) and str(current.get("detector_type") or "") not in ("", "keyword"):
+                return json_err("内置规则不支持添加词条")
         try:
             added = int(await store.add_entries(list_id, [word], source="manual"))
+        except ValueError as exc:
+            return json_err(str(exc))
         except Exception as exc:
             return json_err(f"写入失败：{type(exc).__name__}", 503)
         _notify_changed(services)
@@ -274,8 +289,18 @@ def build_wordlist_handlers(
             return json_err("list_id 不能为空")
         if not word:
             return json_err("word 不能为空")
+        getter = getattr(store, "get_def", None)
+        if callable(getter):
+            try:
+                current = await getter(list_id)
+            except Exception:
+                current = None
+            if isinstance(current, Mapping) and str(current.get("detector_type") or "") not in ("", "keyword"):
+                return json_err("内置规则不支持删除词条")
         try:
             removed = int(await store.remove_entry(list_id, word))
+        except ValueError as exc:
+            return json_err(str(exc))
         except Exception as exc:
             return json_err(f"删除失败：{type(exc).__name__}", 503)
         _notify_changed(services)

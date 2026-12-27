@@ -46,6 +46,7 @@ from .decision import (
     wordlist_summary,
 )
 from .mute_guard import MuteGuard, WINDOW_SECONDS
+from .wordlist_detectors import has_sensitive_wordlist_hit
 from .log import get_logger
 #: 原因码 / 失败集合的**唯一出处**是 core（2026-10-18 从 infra 搬回）：
 #: 领域层不许反向依赖 infra —— 见 _phash_lab/static_check.py 的层依赖判据。
@@ -806,9 +807,14 @@ class RecordStage:
 
         decision = context.decision
         assert decision is not None
+        record_envelope = (
+            replace(context.envelope, text="")
+            if has_sensitive_wordlist_hit(context.materials)
+            else context.envelope
+        )
         try:
             changed = await self._store.add_violation(
-                envelope=context.envelope,
+                envelope=record_envelope,
                 severity=decision.severity,
                 category=decision.category,
                 reason=decision.reason,

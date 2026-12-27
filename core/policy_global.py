@@ -81,8 +81,6 @@ def from_global(settings: Any) -> EffectivePolicy:
         vision_convert_quality=settings.get_int(
             keys.VISION_CONVERT_QUALITY, 85, minimum=0, maximum=100
         ),
-        regex_enabled=settings.get_bool(keys.ADV_RULES_REGEX_ENABLED, False),
-        regex_patterns=tuple(settings.get_lines(keys.ADV_RULES_REGEX_PATTERNS, ())),
         llm_enabled=settings.get_bool(keys.LLM_ENABLE, True),
         judge_provider_id=settings.get_str(keys.JUDGE_PROVIDER_ID, ""),
         # 专用审图模型与判定模型一样是**群级字段**：这里读全局值只服务于
@@ -118,7 +116,6 @@ def from_global(settings: Any) -> EffectivePolicy:
         recall_context_max=settings.get_int(
             keys.ADV_RECALL_CONTEXT_MAX, 5, minimum=1),
         rule_flags={
-            "regex": settings.get_bool(keys.ADV_RULES_REGEX_ENABLED, False),
             "llm": settings.get_bool(keys.LLM_ENABLE, True),
             "image_blacklist": settings.get_bool(keys.IMAGE_BLACKLIST_ENABLE, True),
         },

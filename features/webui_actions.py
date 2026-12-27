@@ -52,13 +52,14 @@ def _on_wordlist_changed(services: Mapping[str, Any]) -> None:
     会看到"没反应"，又是一次误导。
     """
     drop_dedup_cache(services)
-    matcher = services.get("wordlist") if isinstance(services, Mapping) else None
-    invalidate = getattr(matcher, "invalidate", None)
-    if callable(invalidate):
-        try:
-            invalidate()
-        except Exception as exc:
-            _log.warning("[N-Guard] 刷新词表自动机失败（已忽略）：%s", type(exc).__name__)
+    for service_name in ("wordlist", "regex_rules"):
+        matcher = services.get(service_name) if isinstance(services, Mapping) else None
+        invalidate = getattr(matcher, "invalidate", None)
+        if callable(invalidate):
+            try:
+                invalidate()
+            except Exception as exc:
+                _log.warning("[N-Guard] 刷新本地规则缓存失败（%s，已忽略）：%s", service_name, type(exc).__name__)
 
 
 def build_write_handlers(services: Mapping[str, Any]) -> dict[str, Any]:

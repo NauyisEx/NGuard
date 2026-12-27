@@ -540,7 +540,10 @@ class ConsoleOperationAuditTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(store.finished[0], 77)
         self.assertEqual(store.finished[1]["status"], "completed")
         self.assertEqual(store.finished[1]["result_code"], "ok")
-        self.assertEqual(store.finished[1]["details"], {"ok": True})
+        self.assertEqual(store.finished[1]["details"], {
+            "ok": True,
+            "target_ref": "message-id-that-stays-out-of-response",
+        })
         self.assertNotIn(webui_ops_view.AUDIT_TARGET_KEY, result)
         self.assertNotIn("私密发送正文", str(store.started))
 

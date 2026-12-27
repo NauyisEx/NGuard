@@ -591,16 +591,6 @@
         "description": "合成后送审文本的最大长度。发送者正文优先保留；放不下时先丢弃引用部分（不截一半），正文超限才截断尾部，两种情况都会记为内部信号并由「未完整送审通知」提醒管理员。",
         "hint": "引用内容能完整放进剩余预算才拼上，放不下就整体放弃（本条正文不受影响）。"
       },
-      "severity_regex": {
-        "type": "int",
-        "default": 6,
-        "min": 0,
-        "max": 10,
-        "bound_kind": "semantic",
-        "bound_note": "同上：严重度刻度 0–10",
-        "group": "通道定级",
-        "description": "正则命中时判定的严重度。"
-      },
       "severity_image_black": {
         "type": "int",
         "default": 9,
@@ -662,7 +652,12 @@
       "ocr_engine": {
         "type": "string",
         "default": "auto",
-        "options": ["auto", "rapidocr", "paddleocr", "tesseract"],
+        "options": [
+          "auto",
+          "rapidocr",
+          "paddleocr",
+          "tesseract"
+        ],
         "group": "图片文字 OCR",
         "description": "OCR 引擎。auto = 按 RapidOCR → PaddleOCR → Tesseract 的顺序使用第一个已安装/可用的；未安装的引擎不会自动下载。",
         "hint": "引擎在设置页「图片文字 OCR 引擎」里按需下载；不下载就无法识别图片文字。"
@@ -710,11 +705,11 @@
       },
       "ocr_concurrency": {
         "type": "int",
-        "default": 1,
+        "default": 4,
         "min": 1,
         "recommend_max": 8,
         "group": "图片文字 OCR",
-        "description": "同时执行 OCR 的图片数。CPU 吃紧时保持 1。"
+        "description": "同时执行 OCR 的图片数。默认 4；CPU 吃紧或内存有限时可调低。"
       },
       "ocr_store_text": {
         "type": "bool",
@@ -745,27 +740,13 @@
         "description": "群绑定：在控制台生成绑定码 → 在目标群发送 → 插件自动识别并绑定该群。",
         "hint": "为什么需要它：QQ 开放平台只给不透明的群标识（openid），而且机器人没收到消息时拿不到任何群标识。绑定之后，通知里就能显示你填的「备注」而不是一串 openid。\n用法：在控制台「群与绑定」页创建绑定码，再把码发到目标群即可。绑定码是一次性设置凭据，不是普通群命令。\n它只管「绑定 / 备注」这件事，不影响审核。"
       },
-      "rules_regex_enabled": {
-        "type": "bool",
-        "default": false,
-        "group": "正则规则",
-        "description": "自定义正则规则开关。默认关闭。"
-      },
-      "rules_regex_patterns": {
-        "type": "text",
-        "default": "",
-        "group": "正则规则",
-        "description": "自定义正则模式。命中即违规。",
-        "hint": "一行一条。编译失败的模式会被跳过并在启动时汇总告警，不会影响其它模式。"
-      },
       "judge_timeout_seconds": {
         "type": "float",
         "default": 20.0,
         "min": 1.0,
         "recommend_max": 120.0,
         "group": "语义判定",
-        "description": "单次模型调用超时（秒）。超时先按「未判定」记录；若「断网补判」开着（默认开），网络恢复后会重新判定并按结果照常处置。"
-,
+        "description": "单次模型调用超时（秒）。超时先按「未判定」记录；若「断网补判」开着（默认开），网络恢复后会重新判定并按结果照常处置。",
         "hint": "这是单次调用的上限，不是「总共等多久」。丢包时把它调大没有用 —— 那种请求永远不会回来，你只是等得更久（实测如此）；本插件改成在下面的「断网重试预算」内换个时间点重试同一个模型，并且这期间不告警。只有确认上游确实慢（每次都接近这个秒数才返回）才值得调大。"
       },
       "judge_network_deadline_seconds": {
@@ -811,7 +792,6 @@
         "description": "冷却翻倍的上限（秒）。每次探针仍失败就把冷却翻倍，但不超过这个值。",
         "hint": "调大：长时间断网时探针打得更稀（更省），但网络恢复后可能要多等一阵才继续。调小：恢复更快被发现，但长时间断网时会不断试探。不会影响模型健康（熔断）记账——断网不是模型的错。"
       },
-
       "judge_backfill_enable": {
         "type": "bool",
         "default": true,
@@ -909,8 +889,7 @@
         "min": 0,
         "recommend_max": 1440,
         "group": "语义判定",
-        "description": "模型健康邮件的合并间隔（分钟）：这段时间内的同类通知合并成一封。0 = 每次都发（不建议）。收件人见「邮件通知 → 高级 → 模型告警收件人」。"
-,
+        "description": "模型健康邮件的合并间隔（分钟）：这段时间内的同类通知合并成一封。0 = 每次都发（不建议）。收件人见「邮件通知 → 高级 → 模型告警收件人」。",
         "hint": "被合并掉的通知不会消失：正文会写明「同类通知另有 N 条被合并」。断网期间建议保持 10 分钟左右 —— 既不刷屏，也不会让你漏掉当前状态。"
       },
       "judge_parallel_enabled": {

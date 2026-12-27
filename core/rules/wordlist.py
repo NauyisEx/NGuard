@@ -1,10 +1,7 @@
-"""文字和 OCR 命中共用同一条规则。
+"""本地文字命中共用一条规则。
 
-每次命中都产出本地违规，保留表名和严重度。决策阶段统一合并各表的动作。
-
-★ 本规则**不读** ``enabled_path`` / ``rule_flags``：本项目已查明 ``enabled_path``
-全仓无读取点（是个"看着有意义的死字段"）。闸门是**该群有没有生效词表** ——
-由匹配阶段决定要不要写 ``wl_hits``；没有生效表时这里自然拿到空元组、返回 PASS。
+关键词、自定义正则和系统内置规则都在匹配阶段产出统一命中项，本规则只负责
+把命中转换成违规结论。最终动作仍由决策阶段统一合并。
 """
 
 from __future__ import annotations
@@ -13,11 +10,11 @@ from typing import Any, Mapping
 
 from ..models import MessageEnvelope, RuleContext, RuleResult
 from ..rule_names import RULE_WORDLIST
+from ..wordlist_detectors import DETECTOR_KEYWORD, detector_type_of
 from .base import BaseRule, empty_pass
 
 
 def _wl_hits_of(ctx: RuleContext) -> tuple[Mapping[str, Any], ...]:
-    """从采集材料里取"命中的词表"（设计 §13.1）。取不到/形状不对返回空元组。"""
     materials = getattr(ctx, "materials", None)
     if not isinstance(materials, Mapping):
         return ()
@@ -41,12 +38,17 @@ def _first_hit(item: Mapping[str, Any]) -> str:
     return ""
 
 
-class WordListRule(BaseRule):
-    """命中任意一份词表 ⇒ **判违规**（严重度 = 命中表里的最大值）。
+def _category_prefix(item: Mapping[str, Any]) -> str:
+    hit_type = str(item.get("hit_type") or "").strip()
+    if hit_type == "regex":
+        return "命中自定义正则"
+    if hit_type == "builtin":
+        return "命中系统内置规则"
+    return "命中词表"
 
-    "是哪份表"必须能从结论里看出来（``category`` 带表名）——否则事后只看到
-    一条普通违规，查不出"因为哪份表"。
-    """
+
+class WordListRule(BaseRule):
+    """任意本地文字规则命中即违规，严重度取所有命中项的最大值。"""
 
     name = RULE_WORDLIST
     enabled_path = None
@@ -56,20 +58,21 @@ class WordListRule(BaseRule):
         items = _wl_hits_of(ctx)
         if not items:
             return empty_pass(self.name)
-        # 取**最严重**的那份表（并列时取 list_id 最小者，与 §13.1 的排序一致）；
-        # 它决定 category / reason（"因为哪份表"），severity 仍是命中表里的最大值。
         top = max(
             items,
             key=lambda item: (_severity_of(item), -int(item.get("list_id") or 0)),
         )
         severity = max(_severity_of(item) for item in items)
         name = str(top.get("name") or "")
-        word = _first_hit(top)
+        detector = detector_type_of(top)
+        word = "" if detector != DETECTOR_KEYWORD else _first_hit(top)
+        suffix = f"：{word}" if word else ""
+        prefix = _category_prefix(top)
         return RuleResult.violation(
             self.name,
             severity=severity,
-            category=f"命中词表「{name}」",
-            reason=f"命中词表「{name}」：{word}",
+            category=f"{prefix}「{name}」",
+            reason=f"{prefix}「{name}」{suffix}",
         )
 
 

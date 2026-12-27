@@ -18,7 +18,9 @@ from typing import Any, Mapping
 
 from core import keys
 from core import wordlist_norm as wn
+from core.idcard import count_valid_id_cards
 from core.policy import from_global
+from core.wordlist_detectors import DETECTOR_ID_CARD_18, is_id_card_detector
 from features.webui_groups_view import build_groups
 #: 群标识 → 可读名（备注/平台群名）与 images / violations / ops 三个视图**共用同一份**
 #: 取数（定义在 ``webui_view_common``），避免"同一个群在 A 页有名字、在 B 页是 openid"。
@@ -144,6 +146,11 @@ async def build_overview(services: Mapping[str, Any]) -> dict[str, Any]:
         overview["join"] = await _overview_join(store)
     except Exception:  # noqa: BLE001
         overview["join"] = {"pending": None}
+    try:
+        from features.webui_ocr import build_ocr_readiness
+        overview["ocr"] = build_ocr_readiness(services)
+    except Exception:  # noqa: BLE001
+        overview["ocr"] = {"known": False, "reason": "status_unavailable"}
     return overview
 
 
@@ -949,10 +956,45 @@ async def build_list_preview(
     """
     matcher = _service(services, "wordlist")
     store = _service(services, "store")
-    if matcher is None or not getattr(matcher, "ready", False):
-        return {"ready": False, "message": "词表服务未就绪，无法预计算"}
     if store is None or not getattr(store, "ready", False):
         return {"ready": False, "message": "存储未就绪，无法预计算"}
+    definition = None
+    getter = getattr(store, "get_def", None)
+    if callable(getter):
+        try:
+            definition = await getter(int(list_id))
+        except Exception:
+            definition = None
+    if isinstance(definition, Mapping) and is_id_card_detector(definition):
+        lister = getattr(store, "list_raw_texts", None)
+        if not callable(lister):
+            return {"ready": False, "message": "存储不支持读取历史消息正文，无法预计算"}
+        cap = max(1, min(LIST_PREVIEW_MAX_TEXTS, int(max_texts)))
+        try:
+            raw_texts = list(await lister(group_ref="", limit=cap, direction="in"))
+            counter = getattr(store, "count_raw_messages", None)
+            total = int(await counter(group_ref="")) if callable(counter) else len(raw_texts)
+        except Exception as exc:
+            return {"ready": False, "message": f"读取历史消息失败：{type(exc).__name__}"}
+        texts = [str(text).strip() for text in raw_texts if str(text).strip()]
+        hit_messages = sum(1 for text in texts if count_valid_id_cards(text) > 0)
+        return {
+            "ready": True,
+            "list_id": int(list_id),
+            "detector_type": DETECTOR_ID_CARD_18,
+            "level": 0,
+            "level_label": "内置规则",
+            "channels": {"strict": 0, "cjk": 0, "numeric": 0},
+            "effective_count": 1,
+            "truncated": False,
+            "scanned": len(texts),
+            "capped": total > cap,
+            "hit_messages": int(hit_messages),
+            "hit_words": {},
+            "message": "",
+        }
+    if matcher is None or not getattr(matcher, "ready", False):
+        return {"ready": False, "message": "词表服务未就绪，无法预计算"}
     lister = getattr(store, "list_raw_texts", None)
     if not callable(lister):
         return {"ready": False, "message": "存储不支持读取历史消息正文，无法预计算"}

@@ -9,6 +9,16 @@
   function E(tag, attrs, text) {
     return ctx.el(tag, attrs, text === undefined || text === null ? undefined : ctx.esc(text));
   }
+  function wrapRelayBooleanChoice(control) {
+    if (!control || control.tagName !== "INPUT" || control.type !== "checkbox") return control;
+    control.classList.add("boolean-choice-input");
+    var box = E("span", { class: "boolean-choice" });
+    box.appendChild(control);
+    box.appendChild(E("span", { class: "boolean-choice-option boolean-choice-on" }, "启用"));
+    box.appendChild(E("span", { class: "boolean-choice-option boolean-choice-off" }, "停用"));
+    return box;
+  }
+
   function pct(value) {
     return (Math.max(0, Math.min(1, Number(value) || 0)) * 100).toFixed(1).replace(/\\.0$/, "") + "%";
   }
@@ -306,12 +316,13 @@
 
   function fallbackPanel(data, draft) {
     var panel = ctx.uiPanel("自定义兜底模型", "到达指定时间仍没有有效结论时，立即启动兜底调用。");
-    var enableLabel = E("label", { class: "relay-inline" });
-    enableLabel.appendChild(E("span", null, "启用兜底模型"));
+    var enableLabel = E("label", { class: "ui-switch-row" });
     var enabled = E("input", { type: "checkbox", "aria-label": "启用兜底模型" });
     enabled.checked = !!draft.fallback_enabled;
     enabled.addEventListener("change", function () { draft.fallback_enabled = enabled.checked; });
-    enableLabel.appendChild(enabled); panel.body.appendChild(enableLabel);
+    enableLabel.appendChild(wrapRelayBooleanChoice(enabled));
+    enableLabel.appendChild(E("span", null, "启用兜底模型"));
+    panel.body.appendChild(enableLabel);
 
     var kind = E("select");
     kind.appendChild(E("option", { value: "astrbot" }, "AstrBot 已配置模型"));
@@ -412,7 +423,7 @@
     title.appendChild(E("div", { class: "hint" }, "密钥只保存在服务端，保存后不会再次显示完整内容。"));
     var close = E("button", { class: "btn btn-sm", type: "button", "aria-label": "关闭" }, "关闭");
     head.appendChild(title); head.appendChild(close);
-    var body = E("div", { class: "relay-editor-body" });
+    var body = E("div", { class: "relay-editor-body ui-form-stack" });
     var foot = E("div", { class: "relay-editor-foot" });
 
     function inputField(label, value, type, help) {
@@ -488,10 +499,12 @@
     var protocol = E("select"); protocol.appendChild(E("option", { value: "openai_chat" }, "OpenAI 兼容 Chat Completions（非流式）"));
     protocol.value = item.protocol || "openai_chat"; body.appendChild(ctx.uiField("接口类型", protocol));
     var caps = E("div", { class: "row" });
-    var textLabel = E("label", { class: "ui-check" }); var textBox = E("input", { type: "checkbox" }); textBox.checked = !!item.text_enabled;
-    textLabel.appendChild(textBox); textLabel.appendChild(document.createTextNode(" 文本审核"));
-    var visionLabel = E("label", { class: "ui-check" }); var visionBox = E("input", { type: "checkbox" }); visionBox.checked = !!item.vision_enabled;
-    visionLabel.appendChild(visionBox); visionLabel.appendChild(document.createTextNode(" 带图片审核"));
+    var textLabel = E("label", { class: "ui-switch-row" });
+    var textBox = E("input", { type: "checkbox" }); textBox.checked = !!item.text_enabled;
+    textLabel.appendChild(wrapRelayBooleanChoice(textBox)); textLabel.appendChild(E("span", null, "文本审核"));
+    var visionLabel = E("label", { class: "ui-switch-row" });
+    var visionBox = E("input", { type: "checkbox" }); visionBox.checked = !!item.vision_enabled;
+    visionLabel.appendChild(wrapRelayBooleanChoice(visionBox)); visionLabel.appendChild(E("span", null, "带图片审核"));
     caps.appendChild(textLabel); caps.appendChild(visionLabel);
     body.appendChild(ctx.uiField("支持的内容", caps, "只勾选实际测试成功的类型。视觉失败只停用该线路的图片调用。"));
 
@@ -500,7 +513,7 @@
     var timeoutInput = inputField("单次最长等待（秒）", item.timeout_seconds, "number", "仍不超过本次审核的剩余总预算。");
 
     body.appendChild(E("div", { class: "relay-editor-section" }, "安全与启用状态"));
-    var privateLabel = E("label", { class: "ui-check" }); var privateBox = E("input", { type: "checkbox" }); privateBox.checked = !!item.allow_private;
+    var privateLabel = E("label", { class: "ui-switch-row" }); var privateBox = E("input", { type: "checkbox" }); privateBox.checked = !!item.allow_private;
     function invalidateModelList() {
       modelSelect.hidden = true;
       modelStatus.textContent = "";
@@ -508,11 +521,11 @@
     urlInput.addEventListener("input", invalidateModelList);
     keyInput.addEventListener("input", invalidateModelList);
     privateBox.addEventListener("change", invalidateModelList);
-    privateLabel.appendChild(privateBox); privateLabel.appendChild(document.createTextNode(" 允许连接本机、局域网或内网地址"));
+    privateLabel.appendChild(wrapRelayBooleanChoice(privateBox)); privateLabel.appendChild(E("span", null, "允许连接本机、局域网或内网地址"));
     body.appendChild(privateLabel);
     body.appendChild(E("div", { class: "hint", style: "margin:4px 0 8px" }, "只在连接自己控制的本机中转服务时开启。开启后服务端可以访问指定的内网地址。"));
-    var enabledLabel = E("label", { class: "ui-check" }); var enabledBox = E("input", { type: "checkbox" }); enabledBox.checked = !!item.enabled;
-    enabledLabel.appendChild(enabledBox); enabledLabel.appendChild(document.createTextNode(" 启用这条线路"));
+    var enabledLabel = E("label", { class: "ui-switch-row" }); var enabledBox = E("input", { type: "checkbox" }); enabledBox.checked = !!item.enabled;
+    enabledLabel.appendChild(wrapRelayBooleanChoice(enabledBox)); enabledLabel.appendChild(E("span", null, "启用这条线路"));
     body.appendChild(enabledLabel);
     var message = E("div", { class: "relay-test-result" }); body.appendChild(message);
 
@@ -555,8 +568,8 @@
     if (editing) {
       var remove = E("button", { class: "btn btn-sm btn-danger", type: "button" }, "删除线路");
       remove.addEventListener("click", async function () {
-        var extra = E("label", { class: "ui-check" }); var deleteStats = E("input", { type: "checkbox" });
-        extra.appendChild(deleteStats); extra.appendChild(document.createTextNode(" 同时删除该线路的历史统计"));
+        var extra = E("label", { class: "ui-switch-row" }); var deleteStats = E("input", { type: "checkbox" });
+        extra.appendChild(wrapRelayBooleanChoice(deleteStats)); extra.appendChild(E("span", null, "同时删除该线路的历史统计"));
         var ok = await ctx.confirmDialog({
           title: "删除“" + item.name + "”？",
           lines: ["线路配置和 API 密钥会被移除。审核记录、原始消息和动作证据不受影响。"],

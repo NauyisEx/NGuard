@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+from core import keys
+
 from features.webui_io import json_body, json_err, json_ok, merge_payload
 
 
@@ -46,6 +48,75 @@ def build_ocr_status(services: Mapping[str, Any]) -> list[dict[str, Any]]:
             item["available"] = False
         out.append(item)
     return out
+
+
+def build_ocr_readiness(services: Mapping[str, Any]) -> dict[str, Any]:
+    """总览页使用的 OCR 就绪快照。
+
+    ``known=False`` 表示服务不可用，页面不能据此误报“没安装”。只有能够真实
+    探测模块时才返回确定的安装结论。
+    """
+    settings = _service(services, "settings")
+    ocr = _service(services, "ocr")
+    rows = build_ocr_status(services)
+    names: list[str] = [str(x.get("engine") or "") for x in rows if x.get("engine")]
+    if not names and ocr is not None:
+        try:
+            from infra.ocr import ENGINES
+            names = list(ENGINES)
+        except Exception:
+            names = []
+    available_check = getattr(ocr, "available", None)
+    known = bool(names and callable(available_check))
+    available: list[str] = []
+    if known:
+        for name in names:
+            try:
+                if bool(available_check(name)):
+                    available.append(name)
+            except Exception:
+                known = False
+                available = []
+                break
+    configured = "auto"
+    if settings is not None:
+        try:
+            configured = str(settings.get_str(keys.ADV_OCR_ENGINE, "auto") or "auto").strip().lower()
+        except Exception:
+            configured = "auto"
+    enabled = True
+    if settings is not None:
+        try:
+            enabled = bool(settings.get_bool(keys.ADV_OCR_ENABLE, True))
+        except Exception:
+            enabled = True
+    selected = ""
+    if ocr is not None and callable(getattr(ocr, "engine", None)):
+        try:
+            selected = str(ocr.engine() or "").strip().lower()
+        except Exception:
+            selected = ""
+    if not selected:
+        selected = available[0] if available else (configured if configured != "auto" else "rapidocr")
+    selected_available = selected in available if known else False
+    labels = {str(x.get("engine") or ""): str(x.get("label") or "") for x in rows}
+    return {
+        "known": bool(known),
+        "enabled": bool(enabled),
+        "configured_engine": configured,
+        "selected_engine": selected,
+        "selected_label": labels.get(selected, selected),
+        "selected_available": bool(selected_available),
+        "available_engines": list(available) if known else [],
+        "any_installed": bool(available) if known else None,
+        "engine_ready": bool(selected_available) if known else None,
+        "effective": bool(enabled and selected_available) if known else None,
+        "reason": (
+            "missing_engine" if known and not available
+            else ("selected_unavailable" if known and not selected_available
+                  else ("" if known else "status_unavailable"))
+        ),
+    }
 
 
 def build_ocr_handlers(services: Mapping[str, Any]) -> dict[str, Any]:
@@ -95,5 +166,5 @@ def build_ocr_handlers(services: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-__all__ = ["build_ocr_handlers", "build_ocr_status"]
+__all__ = ["build_ocr_handlers", "build_ocr_readiness", "build_ocr_status"]
 

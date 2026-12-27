@@ -23,6 +23,7 @@ from __future__ import annotations
 from core.features import FeatureSpec
 
 from .backfill_feature import BACKFILL_FEATURE
+from .builtin_rules_feature import BUILTIN_RULES_FEATURE
 from .cache_feature import CACHE_FEATURE
 from .command_catalog import COMMAND_CATALOG_FEATURE
 from .commands_feature import COMMANDS_FEATURE
@@ -41,6 +42,7 @@ from .moderation_feature import MODERATION_FEATURE
 from .pairing_feature import PAIRING_FEATURE
 from .platform_feature import PLATFORM_FEATURE, SUPPORTED_PLATFORMS
 from .raw_feature import RAW_ARCHIVE_FEATURE
+from .regex_feature import REGEX_FEATURE
 from .report_feature import REPORT_FEATURE
 from .services_feature import SERVICES_FEATURE
 from .selftest_feature import SELFTEST_FEATURE
@@ -52,6 +54,7 @@ from .wordlist_feature import WORDLIST_FEATURE
 
 __all__ = [
     "BACKFILL_FEATURE",
+    "BUILTIN_RULES_FEATURE",
     "BUILTIN_FEATURES",
     "CACHE_FEATURE",
     "COMMAND_CATALOG_FEATURE",
@@ -71,6 +74,7 @@ __all__ = [
     "PAIRING_FEATURE",
     "PLATFORM_FEATURE",
     "RAW_ARCHIVE_FEATURE",
+    "REGEX_FEATURE",
     "REPORT_FEATURE",
     "SERVICES_FEATURE",
     "SELFTEST_FEATURE",
@@ -124,6 +128,9 @@ BUILTIN_FEATURES: tuple[FeatureSpec, ...] = (
     # ⚠️ 这里原先写的是"插在 image_hash 之后"，与实际锚点不符（2026-10-17 更正）。
     # ⚠️ 必须排在 image 之后 —— 锚点 `vision_prepare` 得先存在，否则装配期直接报错（不静默）。
     CACHE_FEATURE,
+    # 自定义正则与系统内置规则先提供服务，由本地匹配阶段统一调用。
+    REGEX_FEATURE,
+    BUILTIN_RULES_FEATURE,
     # 词表在图片哈希之后、图片去重之前执行，OCR 复用已下载的图片。
     WORDLIST_FEATURE,
     # members 提供「群成员名录」服务：从消息里积累见过的成员，

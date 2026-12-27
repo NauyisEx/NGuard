@@ -61,6 +61,9 @@ DEFAULT_IMAGE_TTL_MINUTES = 10_080  # 7 天
 DEFAULT_IMAGE_MAX_PER_GROUP = 2000      # 比文本大：图片条目多、且每条更值钱
 DEFAULT_IMAGE_MAX_HITS = 10
 
+#: 本地检测规则变更时提升文本通过缓存版本，避免旧缓存绕过新规则。
+_TEXT_CACHE_VERSION = "v3|idcard-v1|regex-v1|"
+
 
 def _subject_of(envelope: MessageEnvelope) -> str:
     """复读指纹的输入：**不截断的完整送审材料**。
@@ -348,7 +351,10 @@ class RepeatDedup:
             return None
         group_key = f"{envelope.platform_id}|{envelope.group_ref}"
         # 旧缓存可能来自未调用模型的纯图片。更新指纹并保留多图顺序，旧记录自然过期。
-        digest = hashlib.sha256(("v2|" + "|".join(hashes)).encode("utf-8")).hexdigest()
+        # v3：内置身份证检测规则加入后，旧版“仅视觉模型通过”的图片缓存不可复用。
+        digest = hashlib.sha256(
+            ("v3|idcard-v1|" + "|".join(hashes)).encode("utf-8")
+        ).hexdigest()
         return group_key, f"{group_key}|img:{digest[: self.fingerprint_len]}"
 
     # -- 句柄化的查询 / 写入（文本与图片共用同一套 LRU 语义）------------------
@@ -527,7 +533,7 @@ class RepeatDedup:
                 or getattr(envelope, "quoted_truncated", False)):
             return None
         try:
-            fingerprint = self.fingerprint(_subject_of(envelope))
+            fingerprint = self.fingerprint(_TEXT_CACHE_VERSION + _subject_of(envelope))
         except Exception:
             return None
         if not fingerprint:

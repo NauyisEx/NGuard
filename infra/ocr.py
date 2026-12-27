@@ -69,7 +69,7 @@ class OcrService:
         self._engines: dict[str, Any] = {}
         self._engine_lock = asyncio.Lock()
         self._sem = asyncio.Semaphore(
-            max(1, int(self._int(keys.ADV_OCR_CONCURRENCY, 1)))
+            max(1, int(self._int(keys.ADV_OCR_CONCURRENCY, 4)))
         )
         self._busy_timeout = max(1.0, float(busy_timeout))
         self._last_error = ""

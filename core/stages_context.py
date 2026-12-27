@@ -40,7 +40,6 @@ from .policy import RECALL_SCOPE_WINDOW
 #: 而且**不报错**（典型的静默断裂：功能少做了一部分，没人知道）。
 #: ⇒ 一律用常量，别再出现字面量。
 from .rule_names import RULE_LLM
-from .rules.regex import RegexRule
 from .stages import StageResult
 
 #: 送进提示词的历史文本（与模型看到的 ``#N`` 编号一一对应）。
@@ -51,9 +50,7 @@ CONTEXT_ENTRIES_KEY = "context_entries"
 
 #: 可以对**任意文本**重放的本地规则 —— 它们的匹配逻辑全在 ``evaluate`` 里，
 #: 因此直接复用规则对象即可，不需要另写一套匹配代码。
-_RESCAN_RULE_FACTORIES: dict[str, Callable[[], Any]] = {
-    "regex": RegexRule,
-}
+_RESCAN_RULE_FACTORIES: dict[str, Callable[[], Any]] = {}
 
 
 # ---------------------------------------------------------------------------

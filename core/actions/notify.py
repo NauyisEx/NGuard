@@ -35,6 +35,7 @@ from ..context import (
     MATERIAL_RAW_PAYLOAD,
     MATERIAL_RAW_RENDERED,
 )
+from ..wordlist_detectors import has_sensitive_wordlist_hit
 from .base import ActionContext
 
 DEFAULT_SUBJECT = "[N-Guard] 群聊违规告警"
@@ -77,9 +78,12 @@ class NotifyAction:
             )
 
         subject, body = build_mail(ctx)
+        attachments = (
+            [] if has_sensitive_wordlist_hit(ctx.materials) else build_attachments(ctx)
+        )
         try:
             result = await notifier.send_mail(
-                subject=subject, body=body, to=to, attachments=build_attachments(ctx)
+                subject=subject, body=body, to=to, attachments=attachments
             )
         except Exception as exc:
             return ActionResult.failure(self.name, CODE_FAILED, type(exc).__name__)
@@ -127,6 +131,8 @@ def build_attachments(ctx: ActionContext) -> list[MailAttachment]:
     图片只在正文里没法还原（正文只说"有几张图"），而原始 JSON 在**正文里已经有一份**
     （受 ``raw_archive_mail_max_kb`` 限制，可能不完整，但总比没有强）。
     """
+    if has_sensitive_wordlist_hit(getattr(ctx, "materials", None)):
+        return []
     attachments = _image_attachments(ctx)
     raw = _raw_attachment(ctx)
     if raw is not None:
@@ -402,6 +408,7 @@ def build_mail(ctx: ActionContext) -> tuple[str, str]:
             f"发送者：{env.sender_name or '(无昵称)'} [{env.sender_ref}]",
         ]
 
+    sensitive = has_sensitive_wordlist_hit(getattr(ctx, "materials", None))
     lines = [
         *header,
         f"违规类别：{ctx.decision.category or '(未分类)'}",
@@ -410,17 +417,19 @@ def build_mail(ctx: ActionContext) -> tuple[str, str]:
         f"判定理由：{ctx.decision.reason or '(无)'}",
         "",
         "— 原消息内容 —",
-        _body_text(ctx),
     ]
-    if grouped:
-        lines.append("（以上为代表消息正文，全部目标消息 ID 已在上方列出。）")
-    lines.extend([
-        *_raw_lines(ctx),
-        *_image_lines(ctx),
-        *_context_lines(ctx),
-        "",
-        "— 处置结果 —",
-    ])
+    if sensitive:
+        lines.append("（命中「个人信息防护」规则，原始内容仅保存在原始记录中。）")
+    else:
+        lines.append(_body_text(ctx))
+        if grouped:
+            lines.append("（以上为代表消息正文，全部目标消息 ID 已在上方列出。）")
+        lines.extend([
+            *_raw_lines(ctx),
+            *_image_lines(ctx),
+            *_context_lines(ctx),
+        ])
+    lines.extend(["", "— 处置结果 —"])
 
     if ctx.action_results:
         for result in ctx.action_results:

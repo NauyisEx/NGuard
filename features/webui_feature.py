@@ -279,6 +279,10 @@ def register_routes(context: Any, services: Mapping[str, Any]) -> int:
     from features.webui_imagelists_routes import build_imagelist_handlers
 
     _add_module_routes(_add, build_imagelist_handlers(services), _log)
+    from features.webui_regexlists_routes import build_regexlist_handlers
+    _add_module_routes(_add, build_regexlist_handlers(services), _log)
+    from features.webui_builtin_rules_routes import build_builtin_rule_handlers
+    _add_module_routes(_add, build_builtin_rule_handlers(services), _log)
     _add("images", images, ["GET"])
     _add("commands/list", commands_list, ["GET"])
     _add("bindings", bindings, ["GET"])

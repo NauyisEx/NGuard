@@ -61,7 +61,17 @@ from infra.storage_pagination_stats import initialize_pagination_stats
 # v0.69.0：用户文本资产（繁简补充表等）—— 从插件目录内的文本文件迁入 DB，升级不丢。
 from infra.storage_user_assets import UserAssetMixin
 # 新词表系统（三表 + 迁移）：读写与迁移逻辑都在独立模块（本文件已超行数预算）。
-from infra.storage_wordlists import WordListDefMixin, migrate_wordlists_v2
+from infra.storage_wordlists import (
+    WordListDefMixin,
+    migrate_wordlists_v2,
+)
+from infra.storage_regexlists import RegexListMixin
+from infra.storage_builtin_rules import (
+    BuiltinRuleMixin,
+    ensure_builtin_configs,
+    migrate_builtin_rules_from_wordlist,
+)
+from infra.local_rules_migration import migrate_legacy_regex_settings
 # OCR 结果（每图一条，供盘查；保留期跟随 raw）
 from infra.storage_ocr import OcrResultMixin
 # 一次性配置值迁移：逻辑在独立模块（本文件已超 400 行预算，按纪律不再往里堆）。
@@ -379,7 +389,9 @@ CREATE TABLE IF NOT EXISTS word_list_defs (
     --: ★ v0.71.0：这张文字词表是否参与「图片中的文字」本地 OCR 匹配。
     --: 0 = 不参与（默认，升级后行为不变）；只对文字词表生效，
     --: 图片黑名单表（image_list_defs）不加这个开关。
-    ocr_image_text INTEGER NOT NULL DEFAULT 0
+    ocr_image_text INTEGER NOT NULL DEFAULT 0,
+    --: 内置检测器类型。普通可编辑词表为 keyword，内置身份证明细检测为 id_card_18。
+    detector_type TEXT NOT NULL DEFAULT 'keyword'
 );
 
 CREATE TABLE IF NOT EXISTS word_list_targets (
@@ -623,6 +635,61 @@ CREATE INDEX IF NOT EXISTS idx_ocr_results_ts ON ocr_results (ts);
 CREATE INDEX IF NOT EXISTS idx_ocr_results_message
     ON ocr_results (message_id, image_index);
 
+--: 自定义正则规则组（与文字词表、图片黑名单并列的独立内容黑名单能力）。
+CREATE TABLE IF NOT EXISTS regex_list_defs (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    name            TEXT    NOT NULL UNIQUE,
+    enabled         INTEGER NOT NULL DEFAULT 1,
+    recall          INTEGER NOT NULL DEFAULT 0,
+    warn            INTEGER NOT NULL DEFAULT 0,
+    notify          INTEGER NOT NULL DEFAULT 0,
+    mute            INTEGER NOT NULL DEFAULT 0,
+    mute_seconds    INTEGER NOT NULL DEFAULT 600,
+    severity        INTEGER NOT NULL DEFAULT 10,
+    global_scope    INTEGER NOT NULL DEFAULT 1,
+    ocr_image_text  INTEGER NOT NULL DEFAULT 0,
+    created_at      REAL    NOT NULL,
+    updated_at      REAL    NOT NULL
+);
+CREATE TABLE IF NOT EXISTS regex_list_targets (
+    list_id   INTEGER NOT NULL,
+    group_ref TEXT    NOT NULL,
+    PRIMARY KEY (list_id, group_ref)
+);
+CREATE TABLE IF NOT EXISTS regex_rules (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    list_id    INTEGER NOT NULL,
+    pattern    TEXT    NOT NULL,
+    enabled    INTEGER NOT NULL DEFAULT 1,
+    source     TEXT    NOT NULL DEFAULT 'manual',
+    created_at REAL    NOT NULL,
+    updated_at REAL    NOT NULL,
+    UNIQUE (list_id, pattern)
+);
+CREATE INDEX IF NOT EXISTS idx_regex_rules_list ON regex_rules (list_id, id);
+CREATE INDEX IF NOT EXISTS idx_regex_targets_group ON regex_list_targets (group_ref, list_id);
+
+--: 系统内置规则的代码在 core/builtin_rules.py；这里只保存用户配置。
+CREATE TABLE IF NOT EXISTS builtin_rule_configs (
+    rule_key       TEXT PRIMARY KEY,
+    enabled        INTEGER NOT NULL DEFAULT 0,
+    recall         INTEGER NOT NULL DEFAULT 0,
+    warn           INTEGER NOT NULL DEFAULT 0,
+    notify         INTEGER NOT NULL DEFAULT 0,
+    mute           INTEGER NOT NULL DEFAULT 0,
+    mute_seconds   INTEGER NOT NULL DEFAULT 600,
+    severity       INTEGER NOT NULL DEFAULT 10,
+    global_scope   INTEGER NOT NULL DEFAULT 0,
+    created_at     REAL    NOT NULL,
+    updated_at     REAL    NOT NULL
+);
+CREATE TABLE IF NOT EXISTS builtin_rule_targets (
+    rule_key  TEXT NOT NULL,
+    group_ref TEXT NOT NULL,
+    PRIMARY KEY (rule_key, group_ref)
+);
+CREATE INDEX IF NOT EXISTS idx_builtin_targets_group
+    ON builtin_rule_targets (group_ref, rule_key);
 --: 删除审计（2026-11-02）：批量删除/清理动作的唯一落点。
 --: 用户库曾出现 raw 在 01:09 被截断、维护日志全是 0；`_trim_raw` 与面板清理
 --: 都不写日志，无法定责。本表记录来源/对象/范围/删除数/前后量/说明。
@@ -673,6 +740,8 @@ class SqliteStore(
     GroupBindingPlatformMixin,
     WordListMixin,
     WordListDefMixin,
+    RegexListMixin,
+    BuiltinRuleMixin,
     OcrResultMixin,
     PluginSettingsMixin,
     UserAssetMixin,
@@ -1730,6 +1799,14 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _add_column_if_missing(
         conn, "word_list_defs", "ocr_image_text", "INTEGER NOT NULL DEFAULT 0"
     )
+    _add_column_if_missing(
+        conn, "word_list_defs", "detector_type", "TEXT NOT NULL DEFAULT 'keyword'"
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_word_list_detector_type"
+        " ON word_list_defs(detector_type)"
+        " WHERE detector_type <> '' AND detector_type <> 'keyword'"
+    )
     # 一次性**配置值**迁移：把存量里仍是旧默认的行抬到新默认。
     # 这里能改"值"而不只是"列"，是因为它跑在 ``CREATE TABLE`` **之后** ——
     # ``plugin_settings`` / ``kv`` 两表此时必定已存在；且调用点位于
@@ -1741,6 +1818,11 @@ def _migrate(conn: sqlite3.Connection) -> None:
     # **幂等**（用 kv 标记），且**失败不影响启动** —— 旧表原样保留，回退无碍。
     # 这一步只在"已经有旧数据"的库里做事；全新库只是建出三份内置空表。
     migrate_wordlists_v2(conn)
+    # 先把早期位于文字词表中的身份证配置迁出，再补齐当前代码注册的新规则默认值。
+    migrate_builtin_rules_from_wordlist(conn)
+    ensure_builtin_configs(conn)
+    # 旧全局正则三项设置一次性迁入独立的「自定义正则」。
+    migrate_legacy_regex_settings(conn)
     #: ★★ v0.67.1：入群申请**去重键换血**（真机缺陷 2026-10-20）。
     #: 平台返回的 ``join_request_id`` 每次拉取都会变 ⇒ 旧唯一键形同虚设 ⇒
     #: 用户每点一次「从平台刷新」就多一行（现场 9 行里 2 组重复）。

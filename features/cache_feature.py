@@ -25,7 +25,7 @@ from typing import Any, Mapping
 
 from core import keys
 from core.collect import is_image_only
-from core.context import MATERIAL_AUDIT_INCOMPLETE
+from core.context import MATERIAL_AUDIT_INCOMPLETE, MATERIAL_LOCAL_CHECK_INCOMPLETE
 from core.features import FeatureContext, FeatureSpec
 from core.log import get_logger
 from core.models import Verdict
@@ -146,7 +146,11 @@ class ImageRepeatStage:
             return StageResult.cont(context)
 
         hashes = tuple(context.materials.get("image_hashes") or ())
-        if context.materials.get("wl_hits") or context.materials.get(MATERIAL_AUDIT_INCOMPLETE):
+        if (
+            context.materials.get("wl_hits")
+            or context.materials.get(MATERIAL_AUDIT_INCOMPLETE)
+            or context.materials.get(MATERIAL_LOCAL_CHECK_INCOMPLETE)
+        ):
             return StageResult.cont(context)  # 本地命中或材料不完整时不能沿用通过缓存。
         if len(hashes) < int(context.materials.get("image_slots") or 0):
             return StageResult.cont(context.note("image_dedup:incomplete"))
@@ -234,6 +238,8 @@ class DedupWriteStage:
 
         if context.materials.get(MATERIAL_AUDIT_INCOMPLETE):
             return StageResult.cont(context.note("dedup:not_cached:incomplete_text"))
+        if context.materials.get(MATERIAL_LOCAL_CHECK_INCOMPLETE):
+            return StageResult.cont(context.note("dedup:not_cached:local_check_incomplete"))
         if (context.materials.get("image_disclosure")
                 or len(hashes) < int(context.materials.get("image_slots") or 0)
                 or (hashes and context.policy.rule_enabled("llm")
