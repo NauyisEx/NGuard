@@ -360,6 +360,31 @@ class CommandGate:
             return None
 
         command = registry.match(envelope.text)
+        if command is not None:
+            available = getattr(command, "is_available", None)
+            if callable(available):
+                try:
+                    if not available(envelope, ctx):
+                        command = None
+                except Exception:
+                    # 运行期可用性判定失败时 fail-closed：按普通消息审核。
+                    command = None
+        if (
+            command is not None
+            and not bool(getattr(command, "allow_attachments", False))
+            and not is_admin(envelope, ctx.settings, ctx.policy)
+            and (
+                bool(getattr(envelope, "attachments", ()) or ())
+                or getattr(envelope, "card", None) is not None
+            )
+        ):
+            # 命令文字可以合法，但附件/卡片本身仍可能是违规内容。
+            # 这类消息不能走“无审核命令通道”；交回后续门，普通成员会落到审核。
+            _log.info(
+                "[N-Guard] 命令「%s」携带额外附件或卡片，按普通内容处理",
+                str(getattr(command, "name", "") or "unknown"),
+            )
+            return None
         if command is None:
             #: ★ 「看着像命令但没命中」也要管：命令名后**直接接一句话**、
             #: 或**数字与 @ 人名粘在一起**（会被切成一个 token ⇒ "参数不成形"），

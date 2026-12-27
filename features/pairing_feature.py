@@ -133,6 +133,18 @@ class BindByCodeCommand:
         "NG-2ABC-3DEF-4GHJ",
     )
 
+    def is_available(self, envelope: Any, ctx: Any) -> bool:
+        """只有控制台生成且仍可用的码才允许绕过内容审核。"""
+        extra = getattr(ctx, "extra", None)
+        service = extra.get("bindings") if isinstance(extra, Mapping) else None
+        checker = getattr(service, "accepts_code", None)
+        if not callable(checker):
+            return False
+        try:
+            return bool(checker(getattr(envelope, "text", "")))
+        except Exception:
+            return False
+
     async def run(self, ctx: CommandContext) -> str:
         service = ctx.services.get("bindings")
         if service is None:

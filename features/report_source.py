@@ -304,6 +304,13 @@ async def restore_report_target(
     """把一条反查候选恢复为通过零信任校验且允许举报的目标。"""
     envelope = ctx.envelope
     target_id = str(found.get("message_id") or "")
+    current_id = str(getattr(envelope, "message_id", "") or "").strip()
+    if target_id and target_id == current_id:
+        return None, outcome(
+            "target_not_reportable", "skipped", "report_target_command",
+            "群内命令消息不能举报，本次未处理。",
+            target_message_id=target_id,
+        )
     if str(found.get("direction") or "in") != "in":
         return None, outcome(
             "target_not_reportable", "skipped", "report_target_outbound",
@@ -380,6 +387,15 @@ async def restore_report_target(
     denied = _target_identity_denial(target, ctx.policy, ctx.settings)
     if denied is not None:
         return None, denied
+    if (
+        isinstance(extra, Mapping)
+        and str(extra.get("skip_reason") or "").strip() == "command"
+    ):
+        return None, outcome(
+            "target_not_reportable", "skipped", "report_target_command",
+            "群内命令消息不能举报，本次未处理。",
+            target_message_id=target.message_id,
+        )
     return ReportTarget(envelope=target, payload=payload), None
 
 

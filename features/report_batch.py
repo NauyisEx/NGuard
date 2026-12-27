@@ -86,9 +86,12 @@ def _no_eligible_outcome(
     protected = admin_count + exempt_count
     if protected > 0:
         if admin_count and not exempt_count:
-            return failures[0] if failures else outcome(
-                "target_admin", "skipped", "report_target_admin",
-                "被举报消息的发送者是管理员，不能举报。",
+            return next(
+                (item for item in failures if item.code == "report_target_admin"),
+                outcome(
+                    "target_admin", "skipped", "report_target_admin",
+                    "被举报消息的发送者是管理员，不能举报。",
+                ),
             )
         if exempt_count and not admin_count:
             return next(

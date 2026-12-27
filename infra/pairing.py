@@ -115,6 +115,10 @@ class GroupBindings:
         self._failures: dict[str, list[float]] = {}
         #: group_ref → 备注（绑定成功后填充，避免每条消息都查库）
         self._labels: dict[str, str] = {}
+        #: 当前可用待绑定码的哈希 → 过期时间。
+        #: 命令门是同步判定，不能在处理消息时同步阻塞查库；缓存只在
+        #: 创建、消费、撤销、删除和启动重载这些明确入口更新。
+        self._pending: dict[str, float] = {}
 
     @property
     def ready(self) -> bool:
@@ -132,13 +136,17 @@ class GroupBindings:
         if not name:
             return None
         code = generate_code()
+        digest = code_hash(code)
+        expires_at = time.time() + self._ttl
         ok = await self._store.create_binding(
-            code_hash=code_hash(code),
+            code_hash=digest,
             label=name,
             declared_no=str(declared_no or "").strip()[:32],
-            expires_at=time.time() + self._ttl,
+            expires_at=expires_at,
             created_by=str(created_by or "")[:128],
         )
+        if ok:
+            self._pending[digest] = expires_at
         return code if ok else None
 
     # -- 消费（群内发码）----------------------------------------------------
@@ -179,12 +187,15 @@ class GroupBindings:
 
         status = str(record.get("status") or "")
         if status == STATUS_REVOKED:
+            self._pending.pop(digest, None)
             return CONSUME_REVOKED, record
         if status == STATUS_BOUND:
             # 已用过的码再发一次：不是错误，但也不该重新绑定（否则等于允许重放）
+            self._pending.pop(digest, None)
             return CONSUME_ALREADY_BOUND, record
         if float(record.get("expires_at") or 0) < time.time():
             # 过期顺手标记撤销，避免它继续被反复尝试
+            self._pending.pop(digest, None)
             await self._store.revoke_binding(code_hash=digest)
             return CONSUME_EXPIRED, record
 
@@ -206,6 +217,7 @@ class GroupBindings:
                 return CONSUME_GROUP_BOUND, existing
             return CONSUME_ALREADY_BOUND, record
 
+        self._pending.pop(digest, None)
         self._labels[group] = str(record.get("label") or "")
         self._clear_failures(group)
 
@@ -243,18 +255,42 @@ class GroupBindings:
     # -- 查询与撤销 ---------------------------------------------------------
 
     async def reload_labels(self) -> int:
-        """把已绑定的 ``group_ref → 备注`` 载入内存，供通知里显示可读群名。"""
+        """重载已绑定备注与当前可用的待绑定码。"""
         self._labels = {}
+        self._pending = {}
         if not self.ready:
             return 0
         try:
             rows = await self._store.list_bindings()
         except Exception:
             return 0
+        now = time.time()
         for row in rows:
-            if row.get("status") == STATUS_BOUND and row.get("group_ref"):
+            status = str(row.get("status") or "")
+            if status == STATUS_BOUND and row.get("group_ref"):
                 self._labels[str(row["group_ref"])] = str(row.get("label") or "")
+            elif status == STATUS_PENDING:
+                digest = str(row.get("code_hash") or "").strip().lower()
+                expires_at = float(row.get("expires_at") or 0.0)
+                if digest and expires_at > now:
+                    self._pending[digest] = expires_at
         return len(self._labels)
+
+    def accepts_code(self, code: Any, *, now: float | None = None) -> bool:
+        """该明文码是否是当前仍然可用的待绑定码。只查内存，不阻塞事件循环。"""
+        if not self.ready:
+            return False
+        digest = code_hash(code)
+        if not digest:
+            return False
+        expires_at = self._pending.get(digest)
+        if expires_at is None:
+            return False
+        current = time.time() if now is None else float(now)
+        if expires_at <= current:
+            self._pending.pop(digest, None)
+            return False
+        return True
 
     def label_of(self, group_ref: str) -> str:
         """取某群的可读备注；没有绑定则返回空串。

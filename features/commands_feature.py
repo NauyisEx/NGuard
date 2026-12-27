@@ -115,6 +115,7 @@ class WhoAmICommand:
     command_order = 10
     aliases = ("群守卫我的ID", "群守卫我的id")
     admin_only = False
+    arg_no_arguments = True
     pattern = None
     help = "用法：群守卫我是谁 —— 查看你自己的成员标识与管理员状态（人人可用）"
     #: 详细说明（面板「群内命令」页显示）。

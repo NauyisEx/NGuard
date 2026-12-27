@@ -159,6 +159,7 @@ class ImageBlacklistCommand:
     command_order = 10
     aliases = ()
     admin_only = True
+    allow_attachments = True
     #: ⚠️ **保留「全局」这一类词，但执行层一律拒绝**（理由见 `_run` 里那段注释）：
     #: `arg_words` 是**识别层**判据，删掉它会让 `群守卫拉黑图片 全局` 不再被认成命令，
     #: 从而**掉进审查通道**（可能反过来触发处置）—— 那是比"拒绝"更糟的结果。

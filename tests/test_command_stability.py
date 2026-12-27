@@ -17,7 +17,11 @@ except ModuleNotFoundError:
     sys.modules["astrbot.api"] = api
 
 from core.commands import CommandRegistry
+from core.dispatch import CommandGate, DispatchContext, DispatchPlan
+from core.models import Attachment, AttachmentKind, MessageEnvelope, Role
+from core.policy import EffectivePolicy
 from features.command_catalog import CommandCatalog
+from features.commands_feature import WhoAmICommand
 from features.image_command_feature import ImageBlacklistCommand
 from features.recall_commands import RecallQuotedCommand
 from features.report_feature import ReportCommand
@@ -52,6 +56,87 @@ class ReverseLookupCommandWarningTests(unittest.TestCase):
         self.assertIn("引用反查可能不稳定", app)
         self.assertIn("可能不稳定", app)
         self.assertIn(".command-lookup-warning", html)
+
+
+class PublicCommandArgumentBoundaryTests(unittest.TestCase):
+    def test_whoami_rejects_trailing_numeric_pii_and_mentions(self) -> None:
+        command = WhoAmICommand()
+        registry = CommandRegistry([command])
+        self.assertIs(registry.match("群守卫我是谁"), command)
+        self.assertIs(registry.match("/群守卫我是谁"), command)
+        for text in (
+            "群守卫我是谁 13800138000",
+            "群守卫我是谁 110101 19900101 1234",
+            "群守卫我是谁 @张三",
+            "群守卫我是谁 违规内容",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(registry.match(text))
+
+    def test_public_command_with_attachment_falls_back_to_review(self) -> None:
+        command = WhoAmICommand()
+        envelope = MessageEnvelope(
+            platform="qq_official",
+            platform_id="bot-1",
+            group_ref="group-1",
+            sender_ref="member-1",
+            sender_name="成员",
+            message_id="message-1",
+            text="群守卫我是谁",
+            timestamp=1.0,
+            role=Role.MEMBER,
+            attachments=(Attachment(kind=AttachmentKind.IMAGE),),
+        )
+        decision = CommandGate().decide(
+            envelope,
+            DispatchContext(commands=CommandRegistry([command]),
+                            policy=EffectivePolicy()),
+        )
+        self.assertIsNone(decision)
+
+    def test_admin_command_with_attachment_keeps_command_channel(self) -> None:
+        command = WhoAmICommand()
+        envelope = MessageEnvelope(
+            platform="qq_official",
+            platform_id="bot-1",
+            group_ref="group-1",
+            sender_ref="admin-1",
+            sender_name="管理员",
+            message_id="message-3",
+            text="群守卫我是谁",
+            timestamp=1.0,
+            role=Role.ADMIN,
+            attachments=(Attachment(kind=AttachmentKind.IMAGE),),
+        )
+        decision = CommandGate().decide(
+            envelope,
+            DispatchContext(commands=CommandRegistry([command]),
+                            policy=EffectivePolicy()),
+        )
+        self.assertIsNotNone(decision)
+        self.assertEqual(decision.plan, DispatchPlan.COMMAND)
+
+    def test_image_blacklist_is_allowed_to_carry_its_target_image(self) -> None:
+        command = ImageBlacklistCommand()
+        envelope = MessageEnvelope(
+            platform="qq_official",
+            platform_id="bot-1",
+            group_ref="group-1",
+            sender_ref="admin-1",
+            sender_name="管理员",
+            message_id="message-2",
+            text="群守卫拉黑图片",
+            timestamp=1.0,
+            role=Role.ADMIN,
+            attachments=(Attachment(kind=AttachmentKind.IMAGE),),
+        )
+        decision = CommandGate().decide(
+            envelope,
+            DispatchContext(commands=CommandRegistry([command]),
+                            policy=EffectivePolicy()),
+        )
+        self.assertIsNotNone(decision)
+        self.assertEqual(decision.plan, DispatchPlan.COMMAND)
 
 
 if __name__ == "__main__":

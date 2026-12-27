@@ -120,6 +120,8 @@ class ReportTargetIdentityTests(unittest.IsolatedAsyncioTestCase):
         self,
         *,
         quoted_text: str,
+        quoted_message_id: str = QUOTE_REF,
+        quoted_ref_kind: str = "refidx",
         effective: EffectivePolicy | None = None,
         settings: Settings | None = None,
     ) -> CommandContext:
@@ -128,7 +130,8 @@ class ReportTargetIdentityTests(unittest.IsolatedAsyncioTestCase):
             sender_ref="reporter-1", sender_name="举报人",
             message_id="report-command-1", text="群守卫举报",
             timestamp=self.now, message_type=103,
-            quoted_message_id=QUOTE_REF, quoted_ref_kind="refidx",
+            quoted_message_id=quoted_message_id,
+            quoted_ref_kind=quoted_ref_kind,
             quoted_target_text=quoted_text,
         )
         return CommandContext(
@@ -220,6 +223,67 @@ class ReportTargetIdentityTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(result.code, "report_target_admin")
                 self.assertEqual(rule.calls, 0)
+
+    async def test_opaque_quote_command_duplicates_still_reject_admin_target(self) -> None:
+        content = "群守卫举报"
+        await self._add_target(
+            message_id="admin-command",
+            sender_ref="admin-1",
+            content=content,
+            extra={"skip_reason": "command"},
+        )
+        await self._add_target(
+            message_id="member-command",
+            sender_ref="member-2",
+            content=content,
+            extra={"skip_reason": "command"},
+        )
+        await self._add_target(
+            message_id="report-command-1",
+            sender_ref="reporter-1",
+            content=content,
+            extra={"skip_reason": "command"},
+        )
+        rule = FakeRule()
+        result = await ReportCommand(rules=FakeRules(rule)).run(
+            self._context(
+                quoted_text=content,
+                quoted_message_id="TMP_opaque_reference",
+                quoted_ref_kind="opaque",
+                effective=policy(admin_refs=("admin-1",)),
+            )
+        )
+        self.assertEqual(result.status, "skipped")
+        self.assertEqual(result.code, "report_target_admin")
+        self.assertEqual(result.text, "被举报消息的发送者是管理员，不能举报。")
+        self.assertEqual(rule.calls, 0)
+
+    async def test_command_messages_are_not_reportable_targets(self) -> None:
+        content = "群守卫举报"
+        await self._add_target(
+            message_id="member-command",
+            sender_ref="member-2",
+            content=content,
+            extra={"skip_reason": "command"},
+        )
+        await self._add_target(
+            message_id="report-command-1",
+            sender_ref="reporter-1",
+            content=content,
+            extra={"skip_reason": "command"},
+        )
+        rule = FakeRule()
+        result = await ReportCommand(rules=FakeRules(rule)).run(
+            self._context(
+                quoted_text=content,
+                quoted_message_id="TMP_opaque_reference",
+                quoted_ref_kind="opaque",
+            )
+        )
+        self.assertEqual(result.status, "skipped")
+        self.assertEqual(result.code, "report_target_command")
+        self.assertEqual(result.text, "群内命令消息不能举报，本次未处理。")
+        self.assertEqual(rule.calls, 0)
 
     async def test_exempt_user_is_rejected_with_explicit_message(self) -> None:
         await self._add_target(content="免审成员消息", role="member")
