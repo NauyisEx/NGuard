@@ -2,5 +2,7 @@
 #
 # AstrBot 安装插件时会执行 pip install -r requirements.txt。
 # 自定义正则需要 regex 库提供的单次匹配硬超时，防止错误表达式卡住机器人。
+# regex 的具体版本由 AstrBot 核心统一约束，插件不要锁死版本，
+# 否则会与核心依赖保护发生冲突而被安装器拒绝。
 
-regex==2026.9.29
+regex
