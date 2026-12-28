@@ -40,12 +40,6 @@ from core.sanitize import (
 
 _log = get_logger()
 
-#: 表内最多保留多少条成员记录。
-#:
-#: 为什么要有：当前入口只处理群消息，成员记录随着发言持续积累，
-#: 长期运行会一直涨。10 万条约几十 MB，对插件是可接受的上限。
-DEFAULT_MAX_ROWS = 100_000
-
 #: 单条成员记录的字段顺序 —— 读取时按它 zip 成 dict，**只有这一处定义**。
 _COLS = (
     "platform_id", "group_ref", "sender_ref", "sender_name",
@@ -236,38 +230,6 @@ class GroupMemberMixin:
             with self._conn:
                 self._conn.executemany(sql, rows)
         return len(rows)
-
-    async def trim_group_members(self, max_rows: int = DEFAULT_MAX_ROWS) -> int:
-        """把表裁到 ``max_rows``，多余的从**最久没出现**的开始删。返回删除条数。
-
-        为什么按 ``last_seen`` 而不是插入顺序：名录的价值在于"最近谁在说话"，
-        一个两年没出现过的成员记录留着没有意义，而它对用户来说还占着列表。
-        """
-        if not self.ready:
-            return 0
-        try:
-            return await asyncio.to_thread(self._trim_members, max(1, int(max_rows)))
-        except Exception as exc:
-            _log.warning("[N-Guard] 裁剪群成员名录失败：%s", type(exc).__name__)
-            return 0
-
-    def _trim_members(self, max_rows: int) -> int:
-        with self._lock:
-            total = int(
-                self._conn.execute("SELECT COUNT(*) FROM group_members").fetchone()[0]
-            )
-            if total <= max_rows:
-                return 0
-            cut = total - max_rows
-            cursor = self._conn.execute(
-                "DELETE FROM group_members WHERE rowid IN ("
-                " SELECT rowid FROM group_members ORDER BY last_seen ASC LIMIT ?"
-                ")",
-                (cut,),
-            )
-            removed = int(cursor.rowcount or 0)
-            self._conn.commit()
-        return removed
 
     # ------------------------------------------------------------------
     # 读取
@@ -505,4 +467,4 @@ class GroupMemberMixin:
         return removed
 
 
-__all__ = ["DEFAULT_MAX_ROWS", "GroupMemberMixin"]
+__all__ = ["GroupMemberMixin"]

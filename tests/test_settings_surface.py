@@ -37,9 +37,11 @@ class SettingsSurfaceTests(unittest.TestCase):
         }
         self.group = set(self.page["group_scoped_keys"])
         self.model_page = set(self.page["elsewhere_keys"]["模型调用管理"])
+        self.binding_page = set(self.page["elsewhere_keys"]["群与绑定"])
 
     def test_every_schema_key_has_exactly_one_configuration_surface(self) -> None:
-        surfaces = (self.visible, self.notify, self.group, self.model_page)
+        self.assertEqual(self.binding_page, {keys.ENABLED_PLATFORM_IDS})
+        surfaces = (self.visible, self.notify, self.group, self.model_page, self.binding_page)
         self.assertEqual(set().union(*surfaces), self.schema_keys)
         self.assertEqual(sum(len(surface) for surface in surfaces), len(self.schema_keys))
         for index, left in enumerate(surfaces):
@@ -49,10 +51,11 @@ class SettingsSurfaceTests(unittest.TestCase):
     def test_judge_theme_is_restored_without_model_management_mirror_keys(self) -> None:
         judge = next(theme for theme in self.page["themes"] if theme["id"] == "judge")
         judge_keys = {field["key"] for field in judge["advanced"]}
-        self.assertEqual(len(judge_keys), 31)
+        self.assertEqual(len(judge_keys), 27)
         self.assertIn("advanced.judge_timeout_seconds", judge_keys)
-        self.assertIn("advanced.judge_parallel_enabled", judge_keys)
-        self.assertIn("advanced.judge_model_concurrency", judge_keys)
+        self.assertNotIn("advanced.judge_parallel_enabled", judge_keys)
+        self.assertNotIn("advanced.judge_model_concurrency", judge_keys)
+        self.assertNotIn("advanced.judge_concurrency_wait_ms", judge_keys)
         self.assertNotIn(keys.LLM_RELAY_ENABLED, judge_keys)
         self.assertNotIn(keys.ADV_RELAY_TOTAL_TIMEOUT_SECONDS, judge_keys)
         self.assertEqual(self.model_page, {

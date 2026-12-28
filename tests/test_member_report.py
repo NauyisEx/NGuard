@@ -207,7 +207,6 @@ class MemberReportTests(unittest.IsolatedAsyncioTestCase):
             message_ts=self.now - 5,
             payload={"content": content, "message_type": 0},
             rendered=content,
-            max_rows=None,
             now=self.now - 5,
             direction=direction,
         )
@@ -352,7 +351,7 @@ class MemberReportTests(unittest.IsolatedAsyncioTestCase):
                     "filename": "a.png",
                 }],
             },
-            rendered="[图片] a.png", max_rows=None, now=self.now - 5,
+            rendered="[图片] a.png", now=self.now - 5,
         )
         self.assertTrue(result_add["stored"])
         media = SimpleNamespace(fetch=AsyncMock(

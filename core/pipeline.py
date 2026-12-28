@@ -152,7 +152,7 @@ class GuardPipeline:
         # 分发和历史使用同一时刻的策略。停审期间的消息可以留痕，但不能进入
         # 之后的审核上下文或连带撤回范围。
         policy = self._resolve_policy(envelope, selftest)
-        if policy.review_enabled and not remember_message(self._services, envelope):
+        if policy.review_enabled and not remember_message(self._services, envelope, policy=policy):
             self._note_skip("history_remember_failed")
         #: ⚠️ 名录会**落库**（``group_members``）。自检/模拟是"试算"，
         #: 用它那条探针身份去写名录既是**污染**、又让"不落记录"这句话变成假话

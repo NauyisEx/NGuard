@@ -1,7 +1,7 @@
 """审核链路共享的运行时默认值。面板 schema 与这些值的对应关系由测试校验。"""
 
-TEXT_CHARS = 16_000
-AUDIT_CHARS = 20_000
+TEXT_CHARS = 20_000
+AUDIT_CHARS = TEXT_CHARS
 ATTACHMENTS = 12
 CARD_FIELDS = 24
 QUOTED_ITEMS = 32

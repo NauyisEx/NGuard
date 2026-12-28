@@ -48,7 +48,6 @@ from typing import Any, Mapping, Sequence
 from core.log import get_logger
 from infra.sqlite_page import page_id_query
 from infra.sqlite_pagination_count import exact_page_count
-from infra.storage_pagination_stats import count_unfiltered
 from infra.sqlite_read import ReadBudgetExceeded, ReadCancelled, read_connection, read_snapshot
 
 _log = get_logger()
@@ -85,10 +84,6 @@ def _norm_direction(value: object) -> str:
 
 
 DEFAULT_MAX_PAYLOAD_CHARS = 512 * 1024
-
-#: 表内最多保留多少条。超出时**从最旧删**（保留期之外的先删）。
-#: 上限与保留天数共同约束原始消息，写入后通过分页计数器判断是否需要清理。
-DEFAULT_MAX_ROWS = 100_000
 
 #: ``extra`` 字段的字数上限（附件元信息，不该很大）。
 _MAX_EXTRA_CHARS = 32 * 1024
@@ -159,16 +154,10 @@ class RawMessageMixin:
         rendered: str = "",
         extra: Any = None,
         max_payload_chars: int = DEFAULT_MAX_PAYLOAD_CHARS,
-        #: None = **不裁剪**。生产调用必须显式传配置值；忘记传时宁可表变大，
-        #: 也不要用硬编码默认值误删历史（2026-11-03 出站 20k 事故的根因之一）。
-        max_rows: int | None = None,
         now: float | None = None,
         #: 方向（``DIRECTION_IN`` / ``DIRECTION_OUT``）。默认「收到」——
         #: 与改造前逐字相同（老调用点不传也仍是对的）。
         direction: str = DIRECTION_IN,
-        #: 触发本次落盘的路径（``inbound`` / ``outbound`` / ``skip_archive`` 等）——
-        #: 只用于裁剪审计，方便回答“这次 20k 裁剪是谁触发的”。默认空串。
-        trim_source: str = "",
     ) -> dict[str, Any]:
         """落盘一条原始消息。**返回如实的结果**（绝不影响主流程，也绝不谎报）。
 
@@ -209,50 +198,6 @@ class RawMessageMixin:
             _log.warning("[N-Guard] 原始消息落盘失败：%s", type(exc).__name__)
             return {"stored": False, "truncated": truncated, "bytes": 0, "reason": "error"}
 
-        removed = 0
-        if max_rows is not None:
-            try:
-                removed = int(
-                    await asyncio.to_thread(self._trim_raw, max(1, int(max_rows))) or 0
-                )
-            except Exception as exc:
-                # 清理失败只影响"表会变大"，不该让本条落盘算失败
-                _log.warning("[N-Guard] 原始消息表清理失败（表会继续增长）：%s", type(exc).__name__)
-        if removed:
-            # 这是**唯一不写维护日志**的 raw 删除路径；必须留下可追溯审计。
-            # 逐条滚动裁剪按“来源|对象|范围|日期”合并成一行，避免审计表自己膨胀。
-            # v0.70.3：补上 before/after 与触发路径 —— 单看 max_rows=20000
-            # 无法区分是“用户真设了 2 万”还是“某条代码路径用了默认值”。
-            after_count = None
-            try:
-                after_count = int(await self.count_raw_messages())
-            except Exception:
-                pass
-            before_count = (after_count + removed) if after_count is not None else None
-            detail: dict[str, Any] = {"max_rows": int(max_rows)}
-            if trim_source:
-                detail["via"] = str(trim_source)
-            await self.record_deletion_audit(
-                source="raw_trim",
-                target="raw_messages",
-                scope="max_rows",
-                removed=removed,
-                before_count=before_count,
-                after_count=after_count,
-                detail=detail,
-                event_key=(
-                    "raw_trim|raw_messages|max_rows|"
-                    + time.strftime("%Y-%m-%d", time.localtime())
-                ),
-            )
-            # 逐条滚动裁剪通常只删 1 条；批量裁剪（如上限被调小）必须留运行日志。
-            # 单条滚动仍可在「数据清理 → 最近删除审计」按日合并看到。
-            if removed >= 2:
-                _log.info(
-                    "[N-Guard] 原始记录条数裁剪：max_rows=%s removed=%s（已写删除审计）",
-                    int(max_rows), removed,
-                )
-
         return {
             "stored": True,
             "truncated": truncated,
@@ -292,30 +237,6 @@ class RawMessageMixin:
                 ),
             )
             self._conn.commit()
-
-    def _trim_raw(self, max_rows: int) -> int:
-        """保留最近 ``max_rows`` 条，多余的从最旧删；返回删除条数。
-
-        为什么按条数而不是按天数：保留期（``storage_retention_days``）由
-        ``maintenance`` 统一清，但**消息量与群活跃度成正比，无法预估** ——
-        一个热闹的群一天能顶一个清净群一个月。条数上限是最后一道兜底。
-
-        Returns:
-            本次删除的条数（0 = 未触发上限，什么都没删）。
-        """
-        with self._lock:
-            total = count_unfiltered(self._conn, "raw_messages")
-            if total <= max_rows:
-                return 0
-            cut = total - max_rows
-            self._conn.execute(
-                "DELETE FROM raw_messages WHERE id IN ("
-                " SELECT id FROM raw_messages ORDER BY id ASC LIMIT ?"
-                ")",
-                (cut,),
-            )
-            self._conn.commit()
-            return int(cut)
 
     # ------------------------------------------------------------------
     # 查询（面板浏览用）
@@ -423,8 +344,6 @@ class RawMessageMixin:
         platform: str = "",
         platform_id: str = "",
         sender_name: str = BOT_SENDER_NAME,
-        #: None = 不裁剪（调用方应显式传当前配置；漏传不再静默按 20,000 裁剪）。
-        max_rows: int | None = None,
         now: float | None = None,
     ) -> dict[str, Any]:
         """落盘一条**机器人自己发出**的消息。返回同 :meth:`add_raw_message`。
@@ -466,10 +385,8 @@ class RawMessageMixin:
             },
             rendered=str(text or ""),
             extra={"direction": DIRECTION_OUT},
-            max_rows=max_rows,
             now=now,
             direction=DIRECTION_OUT,
-            trim_source="outbound",
         )
 
     async def find_quoted_message(
@@ -1511,7 +1428,6 @@ class RawMessageMixin:
 __all__ = [
     "BOT_SENDER_NAME",
     "DEFAULT_MAX_PAYLOAD_CHARS",
-    "DEFAULT_MAX_ROWS",
     "DIRECTION_IN",
     "DIRECTION_OUT",
     "RawMessageMixin",

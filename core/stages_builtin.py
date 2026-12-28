@@ -115,7 +115,7 @@ class CollectStage:
         audit_text, incomplete = compose_audit_text_ex(
             envelope,
             include_card=policy.review_card,
-            max_len=policy.collect_max_audit_chars,
+            max_len=policy.max_text_chars,
         )
         materials: dict[str, Any] = {
             "text": envelope.text,

@@ -34,7 +34,7 @@ from typing import Any, Callable, Mapping
 from .context import ReviewContext
 from . import keys
 from .models import RecallTarget, RuleContext, Verdict
-from .policy import RECALL_SCOPE_WINDOW
+from .policy import RECALL_SCOPE_OFF, RECALL_SCOPE_WINDOW
 #: ★ v0.64.0：词表规则名从 `"wordlist_blacklist"` 变成 `"wordlist"`（词表是实体、不再按 kind 分规则）。
 #: 这里原先**写死了旧名** ⇒ 复扫门**永远不成立** ⇒ 连带撤回的"本地规则复扫"永久失效，
 #: 而且**不报错**（典型的静默断裂：功能少做了一部分，没人知道）。
@@ -117,7 +117,7 @@ class ContextCollectStage:
         kept: list[Any] = []
         # 历史单独使用一份合成文本预算，不挤占当前消息。只保留连续的最近发言，
         # 并让送审编号、连带撤回目标始终指向同一条消息。
-        budget = policy.collect_max_audit_chars
+        budget = policy.max_text_chars
         remaining = budget
         for entry in reversed(entries):
             text = str(getattr(entry, "text", ""))
@@ -170,7 +170,8 @@ class ContextTargetStage:
         pass
 
     async def run(self, context: ReviewContext) -> StageResult:
-        if not context.policy.recall_context:
+        scope = str(getattr(context.policy, "recall_context_scope", RECALL_SCOPE_OFF) or RECALL_SCOPE_OFF)
+        if scope == RECALL_SCOPE_OFF:
             return StageResult.cont(context.note("context_targets:disabled"))
 
         entries = _entries_of(context.materials)
@@ -191,10 +192,7 @@ class ContextTargetStage:
         #: 内容黑名单/图片黑名单这类本地命中只应撤当前消息；以前这里无条件
         #: 按 window 选全部历史，于是“一条黑名单消息撤了同一发送者最近 N 条”。
         #: 本地正则仍保留复扫（只撤真正命中正则的历史），但不再扩散到整个窗口。
-        if semantic and (
-            getattr(context.policy, keys.RECALL_CONTEXT_SCOPE, RECALL_SCOPE_WINDOW)
-            == RECALL_SCOPE_WINDOW
-        ):
+        if semantic and scope == RECALL_SCOPE_WINDOW:
             selected |= set(range(1, len(entries) + 1))
             notes.append(f"recall_context:scope_window:{len(entries)}")
         elif not semantic:

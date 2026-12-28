@@ -129,31 +129,6 @@ ADV_JUDGE_BREAKER_COOLDOWN_SECONDS = "advanced.judge_breaker_cooldown_seconds"
 #: 模型健康通知的合并间隔（秒）。0 = 不合并（每次都发）。
 ADV_JUDGE_NOTIFY_INTERVAL_MINUTES = "advanced.judge_notify_interval_minutes"
 
-# -- 模型并发池（2026-10-06 用户要求"多模型并发使用"）------------------------
-#
-# 用户原话：「多加一个参数，模型允许的并发数量…方便我同时用多个API key。
-#           **不是**像上次那样的降级使用，而是多模型并发使用」
-#
-# ⚠️ 这三个键放**全局 advanced**、**不放分群**：同一个 key 被多群共用，
-# 按群各配一份 = 额度形同虚设（各群各放行一份，相加仍超账号上限）。
-ADV_JUDGE_PARALLEL_ENABLED = "advanced.judge_parallel_enabled"
-"""是否开启"多模型并行分担"（**默认关闭** ⇒ 与旧版逐字相同：纯顺序降级）。
-
-开启后按 :data:`ADV_JUDGE_MODEL_CONCURRENCY` 的额度，用 least-in-flight 并行分担；
-降级仍在、只在失败时发生（两层叠加，不是二选一）。
-"""
-
-ADV_JUDGE_MODEL_CONCURRENCY = "advanced.judge_model_concurrency"
-"""并发额度。每项形如 ``provider_id=槽位数`` 或 ``provider_id=槽位数@组名``；空 = 不限。
-
-**额度维度 = 凭证（key / 账号）**，不是模型：同一个 key 上的两个模型各放行一份
-⇒ 相加超账号上限 ⇒ 1302 照旧复发（且**只在多模型并发时才炸**）。
-所以同一 key 上多个模型要声明**同一个额度组**：``A/1=1@my-key,B/2=1@my-key``。
-"""
-
-ADV_JUDGE_CONCURRENCY_WAIT_MS = "advanced.judge_concurrency_wait_ms"
-"""额度全满时最多等多少毫秒找一个空位（默认 3000）。0 = 立刻返回 busy（不计失败）。"""
-
 #: **模型告警专用收件人**（运维告警）—— 与各群的"违规通知收件人"是两回事。
 #: 用户「你没有给专门的模型超时告警通知的邮件地址」；旧实现读的是插件级
 #: ``notify_email_to``，而那个键**根本没配** ⇒ 收件人恒为空 ⇒ 一封都没发出去。
@@ -305,7 +280,6 @@ CONTEXT_MESSAGE_COUNT = "context_message_count"
 CONTEXT_WINDOW_SECONDS = "context_window_seconds"
 """历史发言的时间窗（秒）。"""
 
-RECALL_CONTEXT = "recall_context"
 #: 连带撤回**范围**：designated（只撤模型指认的）| window（窗口内全撤）。为什么要有
 #: window：连带撤回原先完全依赖模型填 context_violations，而小模型经常整条漏填 ——
 #: 那意味着违规内容还挂在群里。窗口内全撤把这条链路变成确定的。代价：窗口里的无关
@@ -320,28 +294,6 @@ RECALL_CONTEXT_SCOPE = "recall_context_scope"
 # 顶层 · 群绑定与分群策略
 # ---------------------------------------------------------------------------
 
-# ⚠️ 这两个功能开关**位于 advanced 之下**（配置键路径为 advanced.*）。
-# 它们原先在顶层，为了让「设置」页只留日常项、把功能开关收进「高级」，
-# 统一挪到了 advanced 对象里。这是**配置键路径变更**：升级后若配置文件里
-# 还留着旧的顶层键，插件会读不到、按默认值（True）运行。见 CHANGELOG。
-
-GROUP_BINDING_ENABLE = "advanced.group_binding_enable"
-"""群绑定开关。
-
-QQ 开放平台只给不透明 ``group_openid``，且**机器人没收到消息时拿不到任何群标识**。
-本机制用于把"人类认得出的群"与 openid 对应起来：
-控制台生成绑定码 → 在目标群发出 → 插件认出该群并绑定。
-
-⚠️ 绑定记录里用户自填的「真实群号」**未经验证**，只作显示用途。
-"""
-
-# ---------------------------------------------------------------------------
-# 顶层 · 分群策略
-# ---------------------------------------------------------------------------
-
-GROUP_POLICY_ENABLE = "advanced.group_policy_enable"
-"""分群策略开关。群的审核时段、普通违规处置和本地规则在控制台配置。"""
-
 # ---------------------------------------------------------------------------
 # 顶层 · 图片哈希黑名单
 # ---------------------------------------------------------------------------
@@ -352,15 +304,6 @@ IMAGE_BLACKLIST_ENABLE = "image_blacklist_enable"
 开启后对消息里的图片算 sha256 并与黑名单比对，命中即判违规。
 **不需要视觉模型**，也不需要机器人是群管理员才能"发现"违规。
 """
-
-IMAGE_HASH_MAX = "image_hash_max"
-
-#: 感知哈希（pHash）开关。**独立开关**，关掉后行为与"只有 sha256 黑名单"完全一致。
-#:
-#: 为什么默认开：sha256 对"同一张图被平台重新编码后"**永远对不上**（2026-10-04
-#: 真机事故的根因），而运营拉黑一张图想要的效果恰恰是"以后这张图都别再出现"。
-#: 关掉它等于把那个 bug 放回去。
-IMAGE_PHASH_ENABLE = "image_phash_enable"
 
 # ---------------------------------------------------------------------------
 # 顶层 · 原始消息留痕（2026-10-05 用户要求）
@@ -422,6 +365,8 @@ VISION_CONVERT_QUALITY = "vision_convert_quality"
 #: 匹配档位：0 严格 / 1 去噪 / 2 去噪+繁简 / 3 去噪+繁简+数字（默认 3）。
 #: 档位定义与判据在 ``core/wordlist_norm.py``（**唯一出处**），这里只放键名。
 ADV_WORDLIST_MATCH_LEVEL = "advanced.wordlist_match_level"
+ADV_WORDLIST_MAX_WORDS_PER_LIST = "advanced.wordlist_max_words_per_list"
+ADV_REGEX_MAX_RULES_PER_LIST = "advanced.regex_max_rules_per_list"
 
 #: 额外通道（去噪 / 数字）的**单条文本长度上限**（字符）。
 #: 超过就只用严格通道，并**计数上报**（不静默少扫）。
@@ -448,12 +393,6 @@ ADV_JOIN_REQUEST_KEEP_DAYS = "advanced.join_request_keep_days"
 #: >0 时**只在面板打开期间**由前端定时刷新 —— 后台不跑任何轮询。
 ADV_JOIN_REQUEST_POLL_SECONDS = "advanced.join_request_poll_seconds"
 
-#: 「本群管理员」名单的**条数上限**（面板保存与批量导入都按它判）。
-#: 为什么要有这个旋钮：它是这一版新增的**上限**，而项目纪律要求"新增任何上限都要能调"。
-#: 默认 200（够用），schema 的 ``maximum`` 是硬顶 512 —— 再大就不像"管理员"了。
-#: ⚠️ 超了**拒绝保存并说明数量**，绝不静默截断（截断等于悄悄丢人）。
-ADV_GROUP_ADMIN_MAX = "advanced.group_admin_max"
-
 # ---------------------------------------------------------------------------
 # 高级设置 · 字段上限
 # ---------------------------------------------------------------------------
@@ -474,26 +413,11 @@ ADV_LIMITS_MAX_NEST_DEPTH = "advanced.limits_max_nest_depth"
 #: 为什么做成可配：默认 10 对"把一批管理员设成免审"这类操作可能不够；
 #: 面板「群成员」页可以无限勾选，命令这边也该能调大（硬顶 100）。
 ADV_LIMITS_MAX_MENTION_IDS = "advanced.limits_max_mention_ids"
-ADV_COLLECT_MAX_AUDIT_CHARS = "advanced.collect_max_audit_chars"
 
 #: ⚠️ v0.67.3 起，**长度类上限不再由插件设硬顶**（用户纪律：任何参数都要能改，不许写死）。
 #: 这两项只保留 `minimum`（防 0 / 防负数这类无意义值），**不传 maximum**：
 #: 填多大由使用者的模型上下文决定，插件不替他拍数字。
 #: 面板上给的是 `recommend_max`（**建议**，只用于提示，不拦人）。
-
-# ---------------------------------------------------------------------------
-# 高级设置 · 各通道命中时的严重度
-# ---------------------------------------------------------------------------
-
-ADV_SEVERITY_REGEX = "advanced.severity_regex"
-ADV_SEVERITY_IMAGE_BLACK = "advanced.severity_image_black"
-
-# ---------------------------------------------------------------------------
-# 高级设置 · 正则规则
-# ---------------------------------------------------------------------------
-
-ADV_RULES_REGEX_ENABLED = "advanced.rules_regex_enabled"
-ADV_RULES_REGEX_PATTERNS = "advanced.rules_regex_patterns"
 
 # ---------------------------------------------------------------------------
 # 高级设置 · 语义判定
@@ -530,7 +454,7 @@ ADV_JUDGE_OUTAGE_GATE_MAX_COOLDOWN_SECONDS = "advanced.judge_outage_gate_max_coo
 #
 # 用户那台机器会断网几秒到数十秒。断网期间语义判定拿不到结论 —— 那些消息
 # **既不是违规也不是合规，只是没判**。这一组参数管"没判的消息怎么补上"：
-# 入队（`_ENABLE`）、等多久（`_TTL_MINUTES`）、队列多大（`_MAX_ROWS`）、
+# 入队（`_ENABLE`）、等多久（`_TTL_MINUTES`）、
 # 多久轮一次（`_INTERVAL_SECONDS`）、最多试几次（`_MAX_ATTEMPTS`）。
 #
 # ⚠️ 它们**不替代** `judge_network_deadline_seconds` / 闸门那一组：
@@ -538,7 +462,6 @@ ADV_JUDGE_OUTAGE_GATE_MAX_COOLDOWN_SECONDS = "advanced.judge_outage_gate_max_coo
 # 两者是先后两段，不是二选一。
 ADV_JUDGE_BACKFILL_ENABLE = "advanced.judge_backfill_enable"
 ADV_JUDGE_BACKFILL_TTL_MINUTES = "advanced.judge_backfill_ttl_minutes"
-ADV_JUDGE_BACKFILL_MAX_ROWS = "advanced.judge_backfill_max_rows"
 ADV_JUDGE_BACKFILL_INTERVAL_SECONDS = "advanced.judge_backfill_interval_seconds"
 ADV_JUDGE_BACKFILL_MAX_ATTEMPTS = "advanced.judge_backfill_max_attempts"
 
@@ -607,7 +530,6 @@ ADV_NOTIFY_INCLUDE_CONTEXT = "advanced.notify_include_context"
 # ---------------------------------------------------------------------------
 
 ADV_API_TIMEOUT_SECONDS = "advanced.api_timeout_seconds"
-ADV_MUTE_HARD_CAP_SECONDS = "advanced.mute_hard_cap_seconds"
 ADV_EVENT_DEDUP_TTL_SECONDS = "advanced.event_dedup_ttl_seconds"
 ADV_EVENT_DEDUP_MAX_ENTRIES = "advanced.event_dedup_max_entries"
 ADV_IMAGE_MAX_MB = "advanced.image_max_mb"
@@ -625,31 +547,8 @@ ADV_OCR_MIN_CONFIDENCE = "advanced.ocr_min_confidence"
 ADV_OCR_MAX_CHARS = "advanced.ocr_max_chars"
 ADV_OCR_CONCURRENCY = "advanced.ocr_concurrency"
 ADV_OCR_STORE_TEXT = "advanced.ocr_store_text"
-ADV_OCR_ENABLE = "advanced.ocr_enable"
 
-#: 感知哈希的**精度**：两张图的 256 位指纹允许差多少位仍算"同一张"。
-#:
-#: 越小越保守（越不容易误判、越可能漏掉转码较狠的同图）；越大越宽松。
-#: 默认 16 来自实测（脚本见 ``_phash_lab/phash_realworld_calibration.py``）：
-#:   * 现实转码（q90→q45 / 缩到 55% / 亮度 ±10 / 重存 2 次 / WEBP）最坏 **10**；
-#:   * 极端转码（q25 / 缩到 30% / 亮度 +25 / 重存 5 次）最坏 **20**；
-#:   * 真实 400 张群图片、79,800 个配对里，"不同图"的距离**最小 106**。
-#: 所以 16 覆盖全部现实转码，同时离"不同图"的地板还有 90 位。
-#: ⚠️ 裁边/二次构图**不在覆盖范围内**（画面平移会让中频系数成片变号），
-#: 调大这个值救不回来，只会开始引入误判。
-ADV_IMAGE_PHASH_MAX_DISTANCE = "advanced.image_phash_max_distance"
-
-#: 单张图片黑名单表最多存多少条。撞上限时**拒绝写入并告知原因**（不静默丢）。
-#:
-#: 一个群一年拉黑的图通常只有几十到几百张，所以默认 2000 相当宽；
-#: 撞上限说明这张表该清理了 —— 它是「人工确认过的黑名单」，
-#: 宁可见底，也不要它悄悄停止工作。
-ADV_IMAGE_LIST_MAX_ITEMS = "advanced.image_list_max_items"
-
-#: 每轮比对最多取多少条黑名单条目。撞上限会**打日志告警**（不静默截断）。
-#:
-#: 旧实现把 `LIMIT 2000` 写死在 SQL 里 ⇒ 超出的老条目「在库里但拦不住」，
-#: 而且没有任何提示。现在这是保护值：正常规模远到不了，撞上就是该瘦身或调大它。
+#: 相似图片匹配每批读取的指纹条数。程序会分批扫描全部生效条目，不截断数据。
 ADV_IMAGE_LIST_MATCH_ROWS = "advanced.image_list_match_rows"
 ADV_BINDING_TTL_MINUTES = "advanced.binding_ttl_minutes"
 
@@ -668,11 +567,6 @@ ADV_MAINTENANCE_INTERVAL_MINUTES = "advanced.maintenance_interval_minutes"
 #: 单条**原始结构**的体积上限（KB）。防一条超长消息撑爆磁盘。
 #: 512KB 的依据见 ``infra/storage_raw.DEFAULT_MAX_PAYLOAD_CHARS``。
 ADV_RAW_MAX_KB = "advanced.raw_archive_max_kb"
-
-#: ``raw_messages`` 表最多保留多少条（超出从最旧删）。
-#: 为什么按条数而不是只按天数：消息量与群活跃度成正比、无法预估，
-#: 热闹的群一天能顶清净群一个月。条数是最后一道兜底。
-ADV_RAW_MAX_ROWS = "advanced.raw_archive_max_rows"
 
 #: 引用反查的时间窗口（小时）。QQ 的 ref_msg_idx 与原消息 msg_idx 不保证相等时，
 #: 需要按被引用正文/图片文件名回查本地记录；这里决定最近多久的记录参与回查。
@@ -725,16 +619,12 @@ ADV_MEMBERS_FLUSH_AFTER = "advanced.members_flush_after"
 ADV_MEMBERS_FLUSH_INTERVAL = "advanced.members_flush_interval_seconds"
 """群成员名录：距上次刷盘超过多少秒就落一次盘（防止很久没消息时一直挂着）。"""
 
-ADV_MEMBERS_MAX_ROWS = "advanced.members_max_rows"
-"""群成员名录条数上限。超出后从**最久没出现**的开始删。
-
-为什么要有：成员记录只增不减（平台不给成员变更事件，人退群我们也不知道），
-长期运行会一直涨。
-"""
+ADV_EXEMPT_USERS_LIMIT = "advanced.exempt_users_limit"
+"""群免审名单人数上限（高级设置，默认 500）。"""
+ADV_EXEMPT_USERS_MAX_CHARS = "advanced.exempt_users_max_chars"
+"""群免审名单文本长度上限（高级设置，默认 4000 字符）。"""
 ADV_DEDUP_FINGERPRINT_LEN = "advanced.dedup_fingerprint_len"
 ADV_RECALL_CONTEXT_MAX = "advanced.recall_context_max"
-ADV_HISTORY_MAX_PER_SENDER = "advanced.history_max_per_sender"
-ADV_HISTORY_TTL_SECONDS = "advanced.history_ttl_seconds"
 
 # ---------------------------------------------------------------------------
 # 汇总（供契约测试枚举）

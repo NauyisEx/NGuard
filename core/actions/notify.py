@@ -297,7 +297,7 @@ def _body_text(ctx: ActionContext) -> str:
 
     1. ``raw_rendered_text`` —— 采集阶段**未截断**合成的送审全文（2026-10-05 新增）。
        这是用户点名要的那一份：日志里被 ``trace_text.TEXT_KEEP`` 截、模型那里被
-       ``collect_max_audit_chars`` 截，而**只有这一份是完整的**。
+       ``max_text_chars`` 截，而**只有这一份是完整的**。
     2. ``audit_text`` —— 判定时实际送给模型的文本（可能被截断）。
     3. ``envelope.text`` —— 最后兜底（老行为）。
 

@@ -173,7 +173,7 @@ class QuotedAttachmentLookupTests(unittest.IsolatedAsyncioTestCase):
                 }],
             },
             rendered=f"[表情]\n[图片] {filename}",
-            max_rows=None, now=self.now - 5,
+now=self.now - 5,
         )
         self.assertTrue(result["stored"], result)
 

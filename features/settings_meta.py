@@ -51,11 +51,6 @@ LIST_KEYS: frozenset[str] = frozenset(
         "super_admin_ids",
         "actions",
         "vision_supported_formats",
-        # 机器人实例白名单：面板主入口是「群与绑定 → 生效的机器人」的勾选框，
-        # 这里仍列出以便设置页用多行文本回显（同一个键两处都能看到、都能改）。
-        "enabled_platform_ids",
-        # 并发额度：一行一项（``模型=槽位[@组名]``），多行输入框才对。
-        "judge_model_concurrency",
     }
 )
 
@@ -159,10 +154,12 @@ def effective_group_scoped_keys() -> frozenset[str]:
 #: 面板据此给用户一句指引 —— 少了这句指引，用户会以为功能没了
 #: （"设置项怎么变少了"）。
 #:
-#: 当前只有邮件相关：它们统一在「邮件通知」标签里设置（那里还有状态检查与测试发信）。
+#: 邮件相关统一在「邮件通知」标签里设置；模型调用模式在「模型调用管理」；
+#: 生效机器人只在「群与绑定 → 生效机器人」勾选。
 #: 注意 ``notify_email_to`` **不在本表** —— 它是按群配置的收件人，归
 #: :func:`effective_group_scoped_keys` 管。
 ELSEWHERE_KEYS: Mapping[str, str] = {
+    keys.ENABLED_PLATFORM_IDS: "群与绑定",
     keys.LLM_RELAY_ENABLED: "模型调用管理",
     keys.ADV_RELAY_TOTAL_TIMEOUT_SECONDS: "模型调用管理",
     keys.NOTIFY_EMAIL_ENABLE: "邮件通知",

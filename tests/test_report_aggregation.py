@@ -188,7 +188,7 @@ class ReportAggregationTests(unittest.IsolatedAsyncioTestCase):
             message_type=0, message_ts=self.now - offset,
             payload={"content": content, "message_type": 0,
                      "author": {"id": sender_ref, "member_role": "member"}},
-            rendered=content, max_rows=None, now=self.now - offset,
+            rendered=content, now=self.now - offset,
         )
         self.assertTrue(result["stored"], result)
 

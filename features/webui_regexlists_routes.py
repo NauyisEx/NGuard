@@ -9,7 +9,6 @@ from core.log import get_logger
 from core.regex_rules import (
     ENGINE_NAME,
     HAS_HARD_TIMEOUT,
-    MAX_RULES_PER_LIST,
     MESSAGE_BUDGET_MS,
     RegexBudget,
     RegexPatternError,
@@ -21,6 +20,7 @@ from features.webui_regexlists_io import (
     apply_regex_import,
     build_regex_export,
     parse_regex_import,
+    regex_rule_limit,
 )
 from features.webui_views import configured_groups
 from infra.regex_runtime import RegexRuleMatcher
@@ -79,7 +79,7 @@ def build_regexlist_handlers(
         return json_ok({
             "ready": True, "lists": rows, "groups": groups,
             "engine": ENGINE_NAME, "hard_timeout": bool(HAS_HARD_TIMEOUT),
-            "max_rules": MAX_RULES_PER_LIST, "message": "",
+            "max_rules": regex_rule_limit(services), "message": "",
         })
 
     async def rules(**kw: Any) -> Any:
@@ -163,7 +163,8 @@ def build_regexlist_handlers(
                 return json_err(f"第 {index} 条规则无效：{exc}")
         try:
             added, duplicate = await store.add_regex_rules(
-                list_id, [(p, _as_bool(data.get("enabled"), True)) for p in patterns]
+                list_id, [(p, _as_bool(data.get("enabled"), True)) for p in patterns],
+                max_rules=regex_rule_limit(services),
             )
         except RegexPatternError as exc:
             return json_err(str(exc))

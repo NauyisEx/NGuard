@@ -43,32 +43,6 @@ from infra.storage_pairings import STATUS_BOUND, STATUS_PENDING
 
 _log = get_logger()
 
-#: 本群管理员名单上限的**默认值 / 硬顶**。
-#: 为什么给两个数：面板上的上限必须**可调**（项目纪律：新增任何上限都要给旋钮），
-#: 但也不许无上限地存 —— 一次粘贴几千个标识多半是误操作。
-#: ⇒ 真实取值走 `advanced.group_admin_max`（默认 ``MAX_GROUP_ADMINS``，
-#: schema 的 ``maximum`` 是 ``GROUP_ADMIN_MAX_HARD``）。**超了拒绝保存，
-#: 绝不静默截断**（截断等于悄悄丢人）。
-MAX_GROUP_ADMINS = 200
-GROUP_ADMIN_MAX_HARD = 512
-
-
-def group_admin_max_of(services: Mapping[str, Any]) -> int:
-    """本群管理员名单上限（读配置；缺失/异常按默认值 —— 与别的 ``*_of`` 同口径）。"""
-    settings = service_of(services, "settings")
-    if settings is None:
-        return MAX_GROUP_ADMINS
-    try:
-        return int(
-            settings.get_float(
-                keys.ADV_GROUP_ADMIN_MAX, float(MAX_GROUP_ADMINS),
-                minimum=1,
-            )
-        )
-    except Exception:
-        return MAX_GROUP_ADMINS
-
-
 def _enabled_platform_ids(settings: Any) -> list[str]:
     """读生效实例白名单（``keys.ENABLED_PLATFORM_IDS``）。
 
@@ -168,7 +142,6 @@ async def build_group_admins(
         "rows": [dict(row) for row in rows],
         "global": globals_,
         "global_count": len(globals_),
-        "max": group_admin_max_of(services),
         "notice": "" if ready else "存储未就绪，读不到本群管理员名单。",
     }
 
@@ -409,15 +382,11 @@ async def build_groups(services: Mapping[str, Any]) -> dict[str, Any]:
         #: 全局名单 = **所有群都认**的那一份（``admin_ids``）。
         "global_admins": _globals,
         "global_admin_count": len(_globals),
-        "max_group_admins": group_admin_max_of(services),
     }
 
 __all__ = [
-    "GROUP_ADMIN_MAX_HARD",
-    "MAX_GROUP_ADMINS",
     "build_group_admins",
     "build_groups",
     "global_admins",
-    "group_admin_max_of",
     "save_group_admins",
 ]

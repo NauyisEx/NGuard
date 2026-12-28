@@ -71,8 +71,6 @@ def model_health(services: Mapping[str, Any], *, group_ref: str = "") -> dict[st
         "stats": {},
         "models": [],
         "chain": {"group": [], "plugin_default": []},
-        # 并发池（2026-10-06）：每额度组的槽位 / 在途 / 因满跳过数 / 冷却剩余。
-        "pool": {"enabled": False, "wait_ms": 0, "groups": [], "providers": {}},
         # 原因码 → 人话。前端**不硬编码**映射（否则日志/邮件/面板三处必然漂移）。
         "reason_labels": dict(REASON_LABELS),
     }
@@ -87,7 +85,7 @@ def model_health(services: Mapping[str, Any], *, group_ref: str = "") -> dict[st
                 "available": True,
                 "enabled": True,
                 "message": (
-                    "当前由低价中转站池接管模型审核。AstrBot 模型的熔断、降级链和并发池暂不参与调用；"
+                    "当前由低价中转站池接管模型审核。AstrBot 模型的熔断和降级链暂不参与调用；"
                     "请到「模型调用管理」查看线路状态、冷却与恢复。"
                 ),
                 "relay_summary": {
@@ -105,7 +103,6 @@ def model_health(services: Mapping[str, Any], *, group_ref: str = "") -> dict[st
         return body
 
     body["chain"] = _chains(services, group_ref)
-    body["pool"] = _pool_of(llm)
 
     runtime = services.get("relay")
     if runtime is not None and callable(getattr(runtime, "enabled", None)) and runtime.enabled():
@@ -149,38 +146,6 @@ def model_health(services: Mapping[str, Any], *, group_ref: str = "") -> dict[st
             "还没有任何判定调用记录。本区块在第一条群消息送审之后才会有内容。"
         )
     return body
-
-
-#: 「没生效的额度项」这几个字段必须**始终存在**（哪怕是空列表）。
-#: 前端据此判断"有没有没匹配上的额度"；缺字段会让 `undefined.length` 抛异常，
-#: 把一个"配置提示"升级成"整块模型健康打不开"。
-_GAP_FIELDS: dict[str, Any] = {
-    "unmatched": [],       # 声明了但没匹配到任何模型（大小写敏感）
-    "dropped": [],         # 解析失败被跳过
-    "unlimited": [],       # 显式写了 =0（不限）—— 是意图，不是问题
-    "conflicts": [],       # 同一额度组声明了不同槽位数
-    "providers_known": False,   # 是否真的做过匹配检查（False ⇒ 别当成"全都匹配"）
-}
-
-
-def _pool_of(llm: Any) -> dict[str, Any]:
-    """并发池快照。**取不到就如实说"没启用"**（老装配 / 测试替身），不假装健康。"""
-    pool = getattr(llm, "pool", None)
-    snap = getattr(pool, "snapshot", None)
-    if not callable(snap):
-        return {"enabled": False, "wait_ms": 0, "groups": [], "providers": {},
-                **{k: (list(v) if isinstance(v, list) else v) for k, v in _GAP_FIELDS.items()}}
-    try:
-        data = dict(snap())
-    except Exception as exc:  # pragma: no cover - 只读展示，绝不因它中断页面
-        return {"enabled": False, "wait_ms": 0, "groups": [], "providers": {},
-                "error": type(exc).__name__,
-                **{k: (list(v) if isinstance(v, list) else v) for k, v in _GAP_FIELDS.items()}}
-    data.setdefault("groups", [])
-    data.setdefault("providers", {})
-    for key, empty in _GAP_FIELDS.items():
-        data.setdefault(key, list(empty) if isinstance(empty, list) else empty)
-    return data
 
 
 def _chains(services: Mapping[str, Any], group_ref: str) -> dict[str, list[str]]:

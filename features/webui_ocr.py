@@ -84,12 +84,6 @@ def build_ocr_readiness(services: Mapping[str, Any]) -> dict[str, Any]:
             configured = str(settings.get_str(keys.ADV_OCR_ENGINE, "auto") or "auto").strip().lower()
         except Exception:
             configured = "auto"
-    enabled = True
-    if settings is not None:
-        try:
-            enabled = bool(settings.get_bool(keys.ADV_OCR_ENABLE, True))
-        except Exception:
-            enabled = True
     selected = ""
     if ocr is not None and callable(getattr(ocr, "engine", None)):
         try:
@@ -102,7 +96,6 @@ def build_ocr_readiness(services: Mapping[str, Any]) -> dict[str, Any]:
     labels = {str(x.get("engine") or ""): str(x.get("label") or "") for x in rows}
     return {
         "known": bool(known),
-        "enabled": bool(enabled),
         "configured_engine": configured,
         "selected_engine": selected,
         "selected_label": labels.get(selected, selected),
@@ -110,7 +103,7 @@ def build_ocr_readiness(services: Mapping[str, Any]) -> dict[str, Any]:
         "available_engines": list(available) if known else [],
         "any_installed": bool(available) if known else None,
         "engine_ready": bool(selected_available) if known else None,
-        "effective": bool(enabled and selected_available) if known else None,
+        "effective": bool(selected_available) if known else None,
         "reason": (
             "missing_engine" if known and not available
             else ("selected_unavailable" if known and not selected_available

@@ -53,7 +53,6 @@ from infra.pairing import (
 _log = get_logger()
 
 PAIRING_CONFIG_KEYS: tuple[str, ...] = (
-    keys.GROUP_BINDING_ENABLE,
     keys.ADV_BINDING_TTL_MINUTES,
     # 只用于**诊断提示**：QQ 开放平台不下发群成员角色，管理员身份只能靠这里显式配置。
     keys.ADMIN_IDS,
@@ -254,14 +253,6 @@ async def _load_on_startup(services: Mapping[str, Any]) -> None:
 
 def install(ctx: FeatureContext) -> None:
     ctx.declare_keys(*PAIRING_CONFIG_KEYS)
-
-    settings = ctx.service("settings")
-    if settings is not None and not settings.get_bool(keys.GROUP_BINDING_ENABLE, True):
-        # 必须走 disable()：只 return 的话装配器仍会把它记进 features，
-        # 启动自检就会谎报"群绑定在生效"。
-        ctx.disable("按配置关闭")
-        _log.info("[N-Guard] 群绑定已按配置关闭")
-        return
 
     if ctx.service("bindings") is None:
         ctx.warn("群绑定服务不可用，群绑定功能已跳过")

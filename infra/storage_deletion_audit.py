@@ -3,15 +3,12 @@
 为什么需要它
 ------------
 2026-11-02 排查用户库时发现：`raw_messages` 在 2026-11-01 01:09 前后少了一整段，
-而维护日志里的 `purged_raw_messages` 全是 0。代码里仍有三条删 raw 的路径：
+而维护日志里的 `purged_raw_messages` 全是 0。历史上写入时的条数裁剪路径
+不写日志，导致数据消失却无法定责；该路径已在 v0.85.0 移除。
 
-* `_trim_raw`（写入时的条数兜底）—— **不写日志**；
-* `purge_raw_messages`（维护任务）—— 维护日志有计数；
-* `purge_raw_messages_all`（面板数据清理）—— **不写日志**。
-
-结果是“数据没了，但没有任何线索”。本表把**所有批量删除/清理动作**落成审计行，
-至少能回答：时间、来源（maintenance / raw_trim / panel / backfill）、对象、范围、
-删除条数、删除前后的量、以及配置/范围说明。
+本表把**所有批量删除/清理动作**落成审计行，至少能回答：时间、来源
+（maintenance / panel / backfill）、对象、范围、删除条数、删除前后的量、
+以及配置/范围说明。
 
 边界
 ----
@@ -56,7 +53,7 @@ class DeletionAuditMixin:
         """写一条删除审计。**绝不抛异常**，返回是否真的落库。
 
         Args:
-            source: 触发来源（maintenance / raw_trim / panel / backfill / startup 等）。
+            source: 触发来源（maintenance / panel / backfill / startup 等）。
             target: 逻辑数据类别（raw_messages / violations / judge_calls / …）。
             removed: 本次删除条数。
             scope: 删除范围（retention / max_rows / all / group / older / ttl / …）。

@@ -415,15 +415,6 @@ async def _update_group_admins(
 # -- 共享给 mention_exempt 的解析与播报工具（跨模块引用，故在此声明）----
 
 
-def _group_policy_enabled(settings) -> bool:
-    try:
-        return bool(settings.get_bool(keys.GROUP_POLICY_ENABLE, True))
-    except Exception:
-        # 读配置失败时**不**断言它关了：放行让后续逻辑自我校验（fail-open 于"是否关闭"
-        # 这一判断本身是安全的 —— 真正的写入仍由服务可用性把关）。
-        return True
-
-
 # -- 回报文案 ---------------------------------------------------------------------
 
 

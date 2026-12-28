@@ -910,8 +910,7 @@
       tasks.push({
         severity: 0,
         title: "没有安装 OCR 引擎",
-        detail: "所有勾选了 OCR 的规则均不会生效：文字词表、自定义正则和系统内置「18位身份证号防护」都不会执行图片文字识别。请前往「设置 → 图片文字 OCR 引擎」安装。" +
-          (ocr.enabled === false ? " 当前 OCR 总开关也处于关闭状态。" : ""),
+        detail: "所有勾选了 OCR 的规则均不会生效：文字词表、自定义正则和系统内置「18位身份证号防护」都不会执行图片文字识别。请前往「设置 → 图片文字 OCR 引擎」安装。",
         view: "settings",
         actionLabel: "前往安装 OCR 引擎"
       });
@@ -3832,7 +3831,7 @@
     if (regexListState.rulesFor > 0) {
       var active = lists.filter(function (x) { return Number(x.id) === Number(regexListState.rulesFor); })[0];
       if (!active) { regexListState.rulesFor = 0; return renderRegexLists(host); }
-      host.replaceChildren(await paintRegexRules(active, host));
+      host.replaceChildren(await paintRegexRules(active, host, Number(data.max_rules || 500)));
       return;
     }
     if (regexListState.editing !== 0) {
@@ -4011,7 +4010,7 @@
     host.replaceChildren(panel.panel);
   }
 
-  async function paintRegexRules(item, rootHost) {
+  async function paintRegexRules(item, rootHost, maxRules) {
     var panel = uiPanel("正则规则 · " + item.name);
     panel.body.classList.add("ui-stack");
     var status = el("div", { class: "hint", role: "status" });
@@ -4029,7 +4028,7 @@
       area.value = ""; renderRegexLists(rootHost);
     });
     panel.body.appendChild(back);
-    panel.body.appendChild(uiField("添加规则", area, "Ctrl + Enter 可快速添加。单条最多 512 字符，每组最多 500 条。"));
+    panel.body.appendChild(uiField("添加规则", area, "Ctrl + Enter 可快速添加。单条最多 512 字符，每组最多可保存 " + Number(maxRules || 500) + " 条，可在设置高级项中调整。"));
     var addBar = el("div", { class: "ui-actions" }); addBar.appendChild(addBtn); panel.body.appendChild(addBar);
     panel.body.appendChild(status);
     var sample = el("input", { placeholder: "输入一段测试文本，只做本地匹配，不发送到群" });
@@ -4769,7 +4768,7 @@
     }
     var categories = [
       { id: "operation", label: "运行与范围", note: "插件总开关、平台实例与豁免范围", themes: ["basic", "scope"] },
-      { id: "local", label: "本地规则与 OCR", note: "词表、正则、图片哈希、OCR 与去重", themes: ["keyword", "channels", "wordlist", "vision", "dedup"] },
+      { id: "local", label: "本地规则与 OCR", note: "词表、正则、图片哈希、OCR 与去重", themes: ["channels", "wordlist", "vision", "dedup"] },
       { id: "model", label: "模型与上下文", note: "判定模型、上下文与注入防护", themes: ["judge", "context"] },
       { id: "dispatch", label: "处置与通知", note: "普通违规动作、阈值与通知策略", themes: ["enforce", "notify"] },
       { id: "system", label: "系统与维护", note: "运行上限、存储、绑定与入群审批", themes: ["runtime", "storage", "binding", "join"] }
@@ -4788,10 +4787,10 @@
       settingsLinks.appendChild(viewButton("群策略", "groups"));
     }
     var elsewhere = page.elsewhereKeys || {};
-    var movedTo = Object.keys(elsewhere);
-    if (movedTo.length) {
-      settingsLinks.appendChild(viewButton("邮件设置", "notify"));
-    }
+    var movedViews = { "群与绑定": "groups", "模型调用管理": "relay", "邮件通知": "notify" };
+    Object.keys(elsewhere).forEach(function (label) {
+      if (movedViews[label]) settingsLinks.appendChild(viewButton(label, movedViews[label]));
+    });
     page.themes.forEach(function (theme) {
       // 没有任何基础项的主题（例如「运行参数与安全上限」全是高级项）也要能打开
       panelsByCategory[categoryOfTheme(theme.id)].push(buildThemeForm(theme, {}));
@@ -5515,7 +5514,7 @@
     var phashCb = el("input", { type: "checkbox" });
     phashCb.checked = isNew ? true : (list.phash_enable !== false);
     matching.appendChild(uiField("感知哈希匹配", phashCb,
-      "用于匹配平台重新编码后内容相同的图片。此项同时受设置页的全局图片感知哈希开关约束。"));
+      "用于匹配平台重新编码后内容相同的图片。此项是这张表的唯一感知哈希开关。"));
 
     var phash = el("input", { type: "number", min: "0", max: "128", step: "1" });
     //: 新表默认 16（实测值），**不再有 -1**：老库里的 -1 已由迁移落成 16。
@@ -5815,7 +5814,7 @@
       pendingListId = listId;
       pending = rows.filter(function (it) { return it.status === "new"; })
         .map(function (it) { return { hash: it.hash, phash: it.phash || "" }; });
-      var counts = { "new": 0, duplicate: 0, invalid: 0, full: 0 };
+      var counts = { "new": 0, duplicate: 0, invalid: 0 };
       var t = el("table");
       t.appendChild(el("thead", null,
         "<tr><th>文件</th><th>结果</th><th>短哈希</th><th>感知指纹</th></tr>"));
@@ -5827,8 +5826,7 @@
         tr.appendChild(el("td", null,
           item.status === "new" ? "会新增"
             : item.status === "duplicate" ? "已在表里"
-              : item.status === "full" ? "表已满（单表上限见「设置 → 运行参数与安全上限」）"
-                : ("无效：" + esc(item.message || ""))));
+              : ("无效：" + esc(item.message || ""))));
         tr.appendChild(el("td", null, esc(item.hash_short || "—")));
         tr.appendChild(el("td", null,
           item.phash ? "有" : ("无（" + esc(item.phash_note || "不可用") + "）")));
@@ -5841,7 +5839,7 @@
       out.textContent =
         "共 " + rows.length + " 张：会新增 " + (counts["new"] || 0) +
         " / 已在表里 " + (counts.duplicate || 0) +
-        " / 无效 " + (counts.invalid || 0) + " / 表已满 " + (counts.full || 0);
+        " / 无效 " + (counts.invalid || 0);
       if (pending.length) applyBtn.removeAttribute("disabled");
       else applyBtn.setAttribute("disabled", "disabled");
     }
@@ -8511,7 +8509,6 @@
     }
 
     box.appendChild(chainBlock(h, host));
-    box.appendChild(poolBlock(h));
     details.appendChild(box);
     return details;
   }
@@ -8571,86 +8568,6 @@
   function reasonLabel(h, code) {
     var table = (h && h.reason_labels) || {};
     return table[code] || String(code || "");
-  }
-
-  /* 并发池：每额度组的 槽位 / 在途 / 因满跳过 / 冷却剩余。
-   *
-   * 为什么必须显示「因满跳过次数」：它是"并发额度配小了"的唯一信号 ——
-   * 没有它，用户只会看到"有时候没判定"，而看不出是额度不够。 */
-  function poolBlock(h) {
-    var p = (h && h.pool) || {};
-    var box = el("div");
-    /* 「我填了，但它没生效」必须**看得见** —— 这是本项目最怕的一类静默失效：
-       用户写了 `Cheap/Key1=1`，而真实 provider id 是 `cheap/key1`（只是大小写不同），
-       于是那个模型静默变成**不限流**，用户以为限住了、1302 照旧复发，
-       而界面上**看不出任何异常**。所以下面几段提示放在最前面（不启用时也显示）——
-       "配置写错了"与"还没启用"是两件事，前者更该先被看见。 */
-    var unmatched = p.unmatched || [];
-    var dropped = p.dropped || [];
-    var conflicts = p.conflicts || [];
-    if (unmatched.length) {
-      box.appendChild(el("p", { class: "hint" },
-        "⚠️ 有 " + unmatched.length + " 项并发额度**没匹配到任何模型**（provider id 区分大小写）："
-        + unmatched.map(function (id) {
-            return '<code class="copiable" title="点击复制完整标识">' + esc(id) + "</code>";
-          }).join("、")
-        + "<br>这些项当前**等于不限流** —— 到「设置 → 语义判定 → 模型并发额度」里，"
-        + "从模型下拉框**直接复制**正确的大小写。"));
-    }
-    if (conflicts.length) {
-      box.appendChild(el("p", { class: "hint" },
-        "⚠️ 同一个额度组声明了不同的槽位数（运行期按最后一条生效，前面的被覆盖）："
-        + "<br>" + conflicts.map(esc).join("<br>")));
-    }
-    if (dropped.length) {
-      box.appendChild(el("p", { class: "hint" },
-        "⚠️ 有 " + dropped.length + " 项并发额度**格式不对、已被跳过**（这些项等于不限流）："
-        + "<br>" + dropped.map(function (d) {
-            return '<code class="copiable">' + esc(d.item) + "</code> —— " + esc(d.reason);
-          }).join("<br>")));
-    }
-    if (p.enabled && !p.providers_known
-        && Object.keys(p.providers || {}).length) {
-      /* 拿不到模型清单时**如实说没检查** —— 假装"全都匹配上了"比不提示更糟：
-         它会让人停止怀疑（本项目已经栽过一次"像验证、其实什么都没验证"）。 */
-      box.appendChild(el("p", { class: "hint" },
-        "ℹ️ 这次**没能读取 AstrBot 的模型清单**，所以没有核对并发额度里的模型 id "
-        + "是否都存在。请自行确认它们与「判定模型」下拉里的写法**完全一致**（区分大小写）。"));
-    }
-    if (!p.enabled) {
-      box.appendChild(el("p", { class: "hint" },
-        "多模型并发：**未启用**（顺序降级）。开启后不同消息可同时落在不同"
-        + "模型 / 不同 key 上并行分担 —— 在「设置 → 语义判定 → 多模型并行分担」。"));
-      return box;
-    }
-    box.appendChild(el("p", { class: "hint" },
-      "多模型并发：**已启用**，全部满时最多等 " + (p.wait_ms || 0) + " 毫秒。"
-      + "「在途」是此刻正在处理的请求数；「因满跳过」是额度不够被放弃的判定次数"
-      + "（**不计失败、不会熔断模型**）。"));
-    var groups = p.groups || [];
-    if (!groups.length) {
-      box.appendChild(el("p", { class: "hint" },
-        "还没有任何额度记录（第一条群消息送审之后才会有）。"));
-      return box;
-    }
-    var table = el("table");
-    table.innerHTML = "<thead><tr><th>额度组</th><th>槽位</th><th>在途</th>"
-      + "<th>因满跳过</th><th>限流冷却</th></tr></thead>";
-    var tbody = el("tbody");
-    groups.forEach(function (g) {
-      var cooling = g.cooling
-        ? '<span class="tag tag-warn">剩 ' + Math.round(g.cooldown_remaining) + " 秒</span>"
-        : '<span class="tag">正常</span>';
-      tbody.appendChild(el("tr", null,
-        '<td><code class="copiable" title="点击复制完整标识">' + esc(g.group) + "</code></td>"
-        + "<td>" + (g.unlimited ? '<span class="muted">不限</span>' : esc(String(g.slots))) + "</td>"
-        + "<td>" + esc(String(g.in_flight)) + "</td>"
-        + "<td>" + esc(String(g.skipped_full)) + "</td>"
-        + "<td>" + cooling + "</td>"));
-    });
-    table.appendChild(tbody);
-    box.appendChild(table);
-    return box;
   }
 
   /* 降级顺序：该群配置的优先，没配就用插件级默认。两个都显示 ——

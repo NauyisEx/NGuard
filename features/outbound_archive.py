@@ -36,35 +36,12 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Callable, Mapping
 
-from core import keys
 from core.log import get_logger
-from infra.storage_raw import DEFAULT_MAX_ROWS
 
 _log = get_logger()
 
 #: 防止 fire-and-forget 任务被 GC 掉。
 _pending: set[Any] = set()
-
-
-def _configured_max_rows(settings: Any) -> int:
-    """出站登记也必须用**用户配置的原始记录上限**。
-
-    ⚠️ 2026-11-03 真机事故：出站路径曾直接使用 `add_outbound_message()` 的
-    默认参数 20000，导致用户把「原始记录总条数上限」设为 2,000,000 后，
-    机器人每发一条消息仍会按 20,000 裁剪一次；今天 14:41 一条出站消息
-    触发了 16,386 条原始记录被删。默认值只能作为「拿不到配置」的兜底。
-    """
-    if settings is None:
-        return DEFAULT_MAX_ROWS
-    try:
-        return int(
-            settings.get_int(
-                keys.ADV_RAW_MAX_ROWS, DEFAULT_MAX_ROWS, minimum=100
-            )
-        )
-    except Exception:
-        return DEFAULT_MAX_ROWS
-
 
 
 def build_outbound_sink(services: Mapping[str, Any]) -> Callable[..., None] | None:
@@ -76,7 +53,6 @@ def build_outbound_sink(services: Mapping[str, Any]) -> Callable[..., None] | No
     store = services.get("store")
     if store is None:
         return None
-    settings = services.get("settings")
     lifecycle = services.get("lifecycle")
     begin_child = getattr(lifecycle, "begin_child_request", None)
     end_child = getattr(lifecycle, "end_external_request", None)
@@ -122,8 +98,6 @@ def build_outbound_sink(services: Mapping[str, Any]) -> Callable[..., None] | No
                     quote_ref=quote_ref,
                     platform_id=platform_id,
                     platform=platform,
-                    #: 每次发送时读当前配置（不在装配时缓存）—— 改上限后无需重启。
-                    max_rows=_configured_max_rows(settings),
                 )
             )
         except Exception:
@@ -147,7 +121,6 @@ async def _persist(
     quote_ref: str,
     platform_id: str,
     platform: str,
-    max_rows: int,
 ) -> None:
     """真正落盘。**任何失败只记日志**（登记失败不该影响已完成的发送）。"""
     try:
@@ -158,7 +131,6 @@ async def _persist(
             quote_ref=quote_ref,
             platform=platform,
             platform_id=platform_id,
-            max_rows=max_rows,
         )
     except Exception as exc:
         _log.warning("[N-Guard] 出站消息落盘失败：%s", type(exc).__name__)

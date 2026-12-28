@@ -30,7 +30,7 @@
 ----
 * ``members_enabled`` —— 总开关（默认开）。关掉后不记也不刷，行为与改造前一致；
 * ``advanced.members_flush_after`` / ``members_flush_interval_seconds`` —— 刷盘节奏；
-* ``advanced.members_max_rows`` —— 名录条数上限。
+* 名录不再设条数上限，也不自动裁剪旧成员；只在「数据清理」页显式清理。
 """
 
 from __future__ import annotations
@@ -45,7 +45,6 @@ from infra.member_registry import (
     DEFAULT_FLUSH_INTERVAL,
     MemberRegistry,
 )
-from infra.storage_members import DEFAULT_MAX_ROWS
 
 _log = get_logger()
 
@@ -53,7 +52,6 @@ MEMBER_CONFIG_KEYS: tuple[str, ...] = (
     keys.MEMBERS_ENABLED,
     keys.ADV_MEMBERS_FLUSH_AFTER,
     keys.ADV_MEMBERS_FLUSH_INTERVAL,
-    keys.ADV_MEMBERS_MAX_ROWS,
 )
 
 

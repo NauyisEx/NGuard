@@ -23,8 +23,8 @@
 2. :data:`TRIP_REASONS` = 会计入**熔断**的原因（**不含**内容过滤与断网：前者是
    提示词被拒、后者是本机网络断了，两者都不是"模型不健康"，把它们算进熔断会给
    一个健康的模型发"已暂停使用"的错误邮件）；
-3. ``busy`` **不属于** :data:`FAILURE_REASONS` —— 它表示"没排上队"，
-   不是"模型不行"（见 :mod:`infra.model_pool`）。
+3. ``busy`` **不属于** :data:`FAILURE_REASONS` —— 它表示"并发暂满、没排上队"，
+   不是"模型不行"。
 """
 
 from __future__ import annotations
@@ -47,9 +47,9 @@ REASON_EMPTY = "empty"                  #: 调用成功但没拿到任何文本
 REASON_NOT_CONFIGURED = "not_configured"  #: 没配模型，或按 id 取不到 provider
 
 # -- 2026-10-06 新增：两类**需要分开归因**的失败，外加一个"不是失败"的忙 ------
-REASON_RATE_LIMITED = "rate_limited"    #: 并发/频率超限（429 / 1302）—— 不重试，改换候选 + 组冷却
+REASON_RATE_LIMITED = "rate_limited"    #: 并发/频率超限（429 / 1302）—— 不重试，交给后续候选或线路冷却
 REASON_CONTENT_FILTER = "content_filter"  #: 提示词被平台内容过滤拒绝（400 / 1301）—— 重试无用
-REASON_BUSY = "busy"                    #: 并发池没空槽 —— **不是失败**（见下）
+REASON_BUSY = "busy"                    #: 线路并发暂满 —— **不是模型失败**（见下）
 REASON_INVALID_OUTPUT = "invalid_output"  #: 拿到了回复，但无法解析成审核结论
 
 # -- 2026-10-17 新增：断网闸门 ------------------------------------------------
@@ -71,7 +71,7 @@ REASON_NETWORK_DOWN = "network_down"    #: 本机网络不可用 —— 已暂�
 #: 混进来的话，降级链会在模型正确地报出违规时反而去叫更贵的模型。
 #:
 #: ⚠️ **``busy`` 也不在这里**：它表示"没排上队"，不是"模型不行"。
-#: 混进来就会把"忙"当成"坏" —— 而用户明确要求 busy **不算失败 / 不计熔断**。
+#: 混进来就会把"并发暂满"误当成"模型损坏"。
 #:
 #: ``network_down`` **在这里**：确实没拿到回复，链该如实记一笔（但**不计熔断**，
 #: 见 :data:`TRIP_REASONS` —— 断网不是模型的错）。
@@ -112,7 +112,7 @@ REASON_LABELS: dict[str, str] = {
     REASON_NOT_CONFIGURED: "没有可用的模型（未配置 / 取不到）",
     REASON_RATE_LIMITED: "并发或频率超限（平台限流）",
     REASON_CONTENT_FILTER: "判定提示词被平台内容过滤拒绝",
-    REASON_BUSY: "并发额度已满（没排上队）",
+    REASON_BUSY: "并发已满（没排上队）",
     REASON_NETWORK_DOWN: "本机网络不可用（已暂停调用）",
     REASON_INVALID_OUTPUT: "回复无法解析为有效审核结论",
     "disabled": "已暂停使用（跳过）",
@@ -141,9 +141,9 @@ REASON_NEXT_STEPS: dict[str, str] = {
     REASON_EMPTY: "拿到了空回复（常见于首次建连接抖动），已自动重试一次。",
     REASON_NOT_CONFIGURED: "去「群与绑定 → 某个群 → 配置」选一个判定模型。",
     REASON_RATE_LIMITED: (
-        "并发/频率超限（HTTP 429 / 平台码 1302）。**本次不重试**，"
-        "已对整个额度组冷却退避；请把「模型并发额度」调小（免费模型建议 1），"
-        "或让不同的 key 各自成一个额度组。"
+        "并发/频率超限（HTTP 429 / 平台码 1302）。**本次不重试**。"
+        "普通 AstrBot 模型会自动尝试降级链中的下一个候选；"
+        "低价中转站模式会按线路冷却与统计状态切换。"
     ),
     REASON_CONTENT_FILTER: (
         "判定提示词被平台内容过滤拒绝（code 1301）。**重试无用**："
@@ -152,8 +152,8 @@ REASON_NEXT_STEPS: dict[str, str] = {
     ),
     REASON_INVALID_OUTPUT: "中转站返回了内容，但无法解析成审核结论；已尝试其他线路，请检查模型兼容性或返回格式。",
     REASON_BUSY: (
-        "并发额度已满，为避免拖住判定热路径而**直接放弃本次**（不计失败）。"
-        "可调大「模型并发额度」/「并发等待上限」，或增加候选模型。"
+        "当前线路并发已满，为避免拖住判定热路径而**直接放弃本次**（不计线路故障）。"
+        "可在「模型调用管理」调整线路并发数、等待上限或增加可用线路。"
     ),
 }
 

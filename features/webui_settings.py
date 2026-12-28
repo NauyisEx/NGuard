@@ -104,11 +104,8 @@ def list_providers(context: Any) -> list[dict[str, str]]:
 def known_provider_ids(context: Any) -> set[str] | None:
     """AstrBot 里**已配置的模型 id 集合**。**拿不到返回 ``None``**。
 
-    为什么用 ``None`` 而不是空集合表示"拿不到"：并发额度里"声明了却没匹配到任何模型"
-    是**要报警**的状态（用户写 ``Cheap/Key1=1``，真实 id 却是 ``cheap/key1`` ⇒ 该项
-    静默变成不限流 ⇒ 1302 照旧复发）。若取不到清单却回一个空集合，就会把**每一项**
-    都误报成"没匹配上" —— 那是一种新的、更吵的假警报，会让人从此不再看这个提示。
-    所以调用方必须能区分"检查过、没对上的有 N 个"与"这次压根没检查"。
+    低价中转站模式的兜底模型选择需要核对 AstrBot 模型清单；取不到清单时
+    返回 ``None``，让调用方明确知道这次没有检查。
     """
     if context is None:
         return None
@@ -118,7 +115,7 @@ def known_provider_ids(context: Any) -> set[str] | None:
     try:
         items = getter() or ()
     except Exception as exc:
-        _log.warning("[N-Guard] 取模型清单失败（本次不做并发额度匹配检查）：%s",
+        _log.warning("[N-Guard] 取模型清单失败：%s",
                      type(exc).__name__)
         return None
     ids: set[str] = set()

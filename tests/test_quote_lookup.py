@@ -171,7 +171,6 @@ class QuoteLookupTests(unittest.IsolatedAsyncioTestCase):
             message_ts=self.now - 5 if message_ts is None else message_ts,
             payload=payload or {"content": content, "message_type": 0},
             rendered=content if rendered is None else rendered,
-            max_rows=None,
             now=self.now - 5,
             direction=direction,
         )

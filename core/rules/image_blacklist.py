@@ -27,7 +27,7 @@
   不是"命中两次"（否则动作重复、表名重复）；
 * 命中表经 ``RuleResult.hit_lists`` 交给决策层，与文字词表合并动作和禁言时长；
 * ``severity`` 取命中表里的最大值；表里没设（``0``）才用规则级默认值
-  （``advanced.severity_image_black``）。
+  （代码内置默认 9）。
 """
 
 from __future__ import annotations
@@ -49,13 +49,8 @@ DEFAULT_SEVERITY = 9
 #: 这里只是"读不到配置时"的最后兜底，有测试之外的契约靠注释对齐。
 DEFAULT_PHASH_MAX_DISTANCE = 16
 
-#: 每轮比对的行预算的**兜底默认值**，与内部设置 schema 的
-#: ``advanced.image_list_match_rows`` 一致。放在这里的理由同上面那个常量：
-#: ``core/`` 不依赖 ``infra``，内部 schema 才是默认值的出处，这里只是兜底。
-#:
-#: ★ 为什么这个数必须存在（v0.68.0）：旧实现把 ``LIMIT 2000`` 写死在 SQL 里，
-#: 超出的老条目**在库里但拦不住**、而且没有任何提示。现在它是保护值，
-#: 撞上限时存储层会打日志告警。
+#: 每批读取多少条感知指纹的默认值（``advanced.image_list_match_rows``）。
+#: 存储层会按批扫描全部生效条目，因此它只控制单批大小，不再截断总匹配范围。
 DEFAULT_MATCH_ROWS = 20000
 
 
@@ -83,12 +78,10 @@ class ImageBlacklistRule(BaseRule):
             # 返回 PASS 会让"黑名单没生效"变成静默失效。
             return RuleResult.undecided(self.name, reason="图片黑名单服务未装配")
 
-        #: 表里 ``severity=0`` 视为"**没设**"，用规则级默认值兜底。
+        #: 表里 ``severity=0`` 视为"**没设**"，用固定默认值兜底。
         #: 为什么不能直接取 0：``decide`` 会拿它跟处置阈值比，0 ⇒ 连阈值都过不了
         #: ⇒ **命中之后什么都不发生**，这就是本项目最忌讳的静默放行。
-        rule_severity = self.severity_of(
-            ctx, keys.ADV_SEVERITY_IMAGE_BLACK, DEFAULT_SEVERITY
-        )
+        rule_severity = DEFAULT_SEVERITY
 
         #: ★ v0.68.0：**必须**走分表匹配。取不到就**如实说"版本不一致"**，
         #: 不能在这里 `getattr(..., None)` 后静默跳过 —— 那等于黑名单整体失效
@@ -153,14 +146,9 @@ class ImageBlacklistRule(BaseRule):
 
     @staticmethod
     def _row_budget(ctx: RuleContext) -> int:
-        """读取每轮相似图片比对的条数上限（``advanced.image_list_match_rows``）。
+        """读取相似图匹配的每批扫描条数（``advanced.image_list_match_rows``）。
 
-        读不到 ``settings`` 时返回 ``0`` ⇒ 服务层**不传**这个参数，由存储层用
-        自己的默认值。**刻意不在这里回落到一个数字**：传 ``0`` 过去会被存储层
-        的 ``max(1, ...)`` 夹成 1（等于只比对一条），那会让黑名单几乎全体失效
-        —— 比"用默认值"危险得多。
-
-        读到配置却读成一个非法值（负数 / 字符串）时同样返回 0。
+        返回 0 时存储层使用默认批大小；全部生效条目都会被分批扫描，不会截断。
         """
         settings = getattr(ctx, "settings", None)
         if settings is None:
@@ -188,40 +176,10 @@ class ImageBlacklistRule(BaseRule):
         由存储层 ``_match()`` 逐表读取 —— 只有"迁移没成功、仍在读旧单表"
         的那条回退路径才需要这里算一个统一值。
 
-        读法：优先 ``ctx.policy``（本群策略快照），读不到再退 ``settings``；
-        任何失败一律返回 ``0``（=只用精确轨，**保守**）—— 感知轨是有误判面的
-        那一轨，配置层出问题时应该关掉它，而不是按默认值放开。
+        分表路径逐表读取 ``phash_enable`` 与 ``phash_max_distance``；只有尚未迁移
+        的旧单表回退路径才使用这里的固定阈值 16。
         """
-        policy = getattr(ctx, "policy", None)
-        if policy is not None:
-            try:
-                if not bool(getattr(policy, "image_phash_enable", True)):
-                    return 0
-                return max(0, int(getattr(policy, "image_phash_max_distance", 0) or 0))
-            except Exception:
-                return 0
-        settings = getattr(ctx, "settings", None)
-        if settings is None:
-            return 0
-        # 这条路径只服务于"没有本群策略快照"的调用场景（单测、直连调用）：
-        # 此时读到的必然是全局值，能用但不是本群的口径 —— 所以它排在 policy 后面，
-        # 而不是并列。
-        try:
-            if not settings.get_bool(keys.IMAGE_PHASH_ENABLE, True):
-                return 0
-            return max(
-                0,
-                int(
-                    settings.get_int(
-                        keys.ADV_IMAGE_PHASH_MAX_DISTANCE,
-                        DEFAULT_PHASH_MAX_DISTANCE,
-                        minimum=0,
-                        maximum=128,
-                    )
-                ),
-            )
-        except Exception:
-            return 0
+        return DEFAULT_PHASH_MAX_DISTANCE
 
 
 def _as_int(value: Any) -> int:

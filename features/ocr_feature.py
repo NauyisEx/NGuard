@@ -22,12 +22,6 @@ from infra.ocr import OcrService
 from infra.ocr_engine_manager import OcrEngineManager
 
 OCR_CONFIG_KEYS: tuple[str, ...] = (
-    #: ⚠️ 用 getattr 而不是直接 ``keys.ADV_OCR_*``：AstrBot 覆盖安装插件时
-    #: 会在**同一进程**里加载新代码，而 ``core.keys`` 可能还是旧版本的缓存模块。
-    #: 直接取属性会让“安装新包”在导入阶段就失败（v0.72.0 真机事故：
-    #: module 'core.keys' has no attribute 'ADV_OCR_ENABLE'）。
-    #: 缺属性时用同值的点分键兜底；进程重启后自然用新 keys。
-    getattr(keys, "ADV_OCR_ENABLE", "advanced.ocr_enable"),
     getattr(keys, "ADV_OCR_ENGINE", "advanced.ocr_engine"),
     getattr(keys, "ADV_OCR_PIP_INDEX", "advanced.ocr_pip_index"),
     getattr(keys, "ADV_OCR_MAX_IMAGES", "advanced.ocr_max_images"),

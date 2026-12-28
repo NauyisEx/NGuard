@@ -28,6 +28,7 @@ import re
 import time
 from typing import Any, Iterable, Mapping, Sequence
 
+from core import keys
 from core.log import get_logger
 from core.models import (
     PROFILE_SOURCE_GROUP_MESSAGE,
@@ -47,14 +48,8 @@ _log = get_logger()
 #: 一页最多列出多少成员。
 MAX_PAGE = 500
 
-#: 一次最多批量操作多少人。
-#:
-#: 为什么要有：面板是网络入口，一次勾 10 万个人会拼出一条巨大的 SQL /
-#: 一个巨大的配置字段（``exempt_users`` 是**一个文本字段**，装不下无限的人）。
+#: 一次最多批量操作多少人 / 免审名单保存长度（可在设置的高级项调整）。
 MAX_BATCH = 500
-
-#: 操作台批量写入时使用 4,000 字上限。只读筛选另有更高的安全上限，
-#: 兼容由群内命令长期积累的旧名单。
 MAX_EXEMPT_CHARS = 4000
 
 # Read-only filtering also supports legacy lists grown by repeated group
@@ -159,7 +154,24 @@ def _int(value: Any, default: int, *, minimum: int = 0, maximum: int = 10**9) ->
         return default
 
 
-def _split_exempt(raw: Any) -> tuple[list[str], bool]:
+def _exempt_limits(services: Mapping[str, Any]) -> tuple[int, int]:
+    """读取高级设置里的免审名单人数与文本长度上限。"""
+    settings = _service(services, "settings")
+    limit, max_chars = MAX_BATCH, MAX_EXEMPT_CHARS
+    getter = getattr(settings, "get_int", None)
+    if callable(getter):
+        try:
+            limit = int(getter(keys.ADV_EXEMPT_USERS_LIMIT, MAX_BATCH, minimum=1))
+            max_chars = int(getter(keys.ADV_EXEMPT_USERS_MAX_CHARS, MAX_EXEMPT_CHARS, minimum=64))
+        except Exception:
+            limit, max_chars = MAX_BATCH, MAX_EXEMPT_CHARS
+    return max(1, limit), max(64, max_chars)
+
+
+def _split_exempt(
+    raw: Any, *, max_refs: int = MAX_EXEMPT_READ_REFS,
+    max_chars: int = MAX_EXEMPT_READ_CHARS,
+) -> tuple[list[str], bool]:
     """把 ``exempt_users`` 字段解析成标识列表。
 
     字段是**逗号分隔的文本**（见 ``infra/groupfields._parse_members``）。
@@ -168,10 +180,10 @@ def _split_exempt(raw: Any) -> tuple[list[str], bool]:
     if raw is None:
         return [], False
     if isinstance(raw, (list, tuple)):
-        if len(raw) > MAX_EXEMPT_READ_REFS:
+        if len(raw) > max_refs:
             return [], True
         items: Iterable[Any] = raw
-    elif isinstance(raw, str) and len(raw) <= MAX_EXEMPT_READ_CHARS:
+    elif isinstance(raw, str) and len(raw) <= max_chars:
         items = (match.group(0) for match in re.finditer(r"[^,;，；\n]+", raw))
     elif isinstance(raw, str):
         return [], True
@@ -182,7 +194,7 @@ def _split_exempt(raw: Any) -> tuple[list[str], bool]:
     item_count = 0
     for item in items:
         item_count += 1
-        if item_count > MAX_EXEMPT_READ_REFS:
+        if item_count > max_refs:
             return [], True
         if not isinstance(item, str) or len(item) > 128:
             malformed = True
@@ -194,7 +206,7 @@ def _split_exempt(raw: Any) -> tuple[list[str], bool]:
             continue
         if token and token not in out:
             out.append(token)
-            if len(out) > MAX_EXEMPT_READ_REFS:
+            if len(out) > max_refs:
                 return [], True
     return out, malformed
 
@@ -216,7 +228,12 @@ async def _exempt_state(
         return [], "免审名单读取失败，无法确认名单状态。"
     if not isinstance(overrides, Mapping):
         return [], "免审名单数据格式异常，无法确认名单状态。"
-    exempt, malformed = _split_exempt(overrides.get("exempt_users"))
+    member_limit, char_limit = _exempt_limits(services)
+    exempt, malformed = _split_exempt(
+        overrides.get("exempt_users"),
+        max_refs=max(MAX_EXEMPT_READ_REFS, member_limit),
+        max_chars=max(MAX_EXEMPT_READ_CHARS, char_limit),
+    )
     if malformed:
         return [], "免审名单含格式异常或超出安全读取上限的数据，筛选与批量写入已暂停。"
     return exempt, ""
@@ -292,7 +309,7 @@ async def build_members_page(
             "exempt_warning": exempt_warning,
             #: 免审名单的真实字段长度 —— 前端据此提示"快满了"
             "exempt_chars": None if exempt_warning else len(",".join(exempt)),
-            "exempt_max_chars": MAX_EXEMPT_CHARS,
+            "exempt_max_chars": _exempt_limits(services)[1],
             "offset": _int(offset, 0),
             "limit": _int(limit, 200, minimum=1, maximum=MAX_PAGE),
             "role_filter": wanted,
@@ -375,11 +392,12 @@ async def set_exempt(
         token = str(item or "").strip()
         if token and token not in clean:
             clean.append(token)
-    if len(clean) > MAX_BATCH:
+    member_limit, char_limit = _exempt_limits(services)
+    if len(clean) > member_limit:
         return {
             "ok": False,
-            "error": f"一次最多操作 {MAX_BATCH} 人（本次 {len(clean)} 人）",
-            "hint": "请先筛选或分批操作 —— 免审名单是一个文本字段，装不下无上限的人。",
+            "error": f"一次最多操作 {member_limit} 人（本次 {len(clean)} 人）",
+            "hint": "请分批操作，或到「设置 → 高级」调大免审名单人数上限。",
         }
     if action_key in ("add", "remove") and not clean:
         return {"ok": False, "error": "没有选中任何成员"}
@@ -404,19 +422,18 @@ async def set_exempt(
         drop = set(clean) | {str(x or "").strip() for x in (remove or ()) if str(x or "").strip()}
         new_list = [token for token in current if token not in drop]
 
-    if len(new_list) > MAX_BATCH:
+    if len(new_list) > member_limit:
         return {
             "ok": False,
-            "error": f"免审名单会超出上限（{len(new_list)} > {MAX_BATCH}）",
-            "hint": "请改为「替换」或减少人数。",
+            "error": f"免审名单会超出上限（{len(new_list)} > {member_limit}）",
+            "hint": "请减少人数，或到「设置 → 高级」调大免审名单人数上限。",
         }
     joined = ",".join(new_list)
-    if len(joined) > MAX_EXEMPT_CHARS:
-        # 不静默截断：存储层会拒写，而这里的报错更可读、还能告诉用户怎么办
+    if len(joined) > char_limit:
         return {
             "ok": False,
-            "error": f"免审名单太长（{len(joined)} 字 > {MAX_EXEMPT_CHARS} 字上限）",
-            "hint": "请先移除已离群成员或不再需要免审的成员，再添加新的免审成员。",
+            "error": f"免审名单太长（{len(joined)} 字 > {char_limit} 字上限）",
+            "hint": "请减少名单或到「设置 → 高级」调大免审名单字符上限。",
         }
 
     added = [t for t in new_list if t not in before]

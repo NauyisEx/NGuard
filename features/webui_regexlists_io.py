@@ -8,11 +8,24 @@ import json
 import time
 from typing import Any, Mapping, Sequence
 
-from core.regex_rules import RegexPatternError, compile_pattern
+from core import keys
+from core.regex_rules import MAX_RULES_PER_LIST, RegexPatternError, compile_pattern
 
 REGEX_IMPORT_SCHEMA = "nguard.regexlist/v1"
 MAX_IMPORT_BYTES = 1_000_000
 MAX_IMPORT_GROUPS = 500
+
+
+def regex_rule_limit(services: Mapping[str, Any]) -> int:
+    """每个规则组的规则数上限；缺省 500，可在设置高级项中调整。"""
+    settings = services.get("settings") if isinstance(services, Mapping) else None
+    getter = getattr(settings, "get_int", None)
+    if not callable(getter):
+        return MAX_RULES_PER_LIST
+    try:
+        return max(1, int(getter(keys.ADV_REGEX_MAX_RULES_PER_LIST, MAX_RULES_PER_LIST, minimum=1)))
+    except Exception:
+        return MAX_RULES_PER_LIST
 
 
 def _bool(value: Any, default: bool = False) -> bool:
@@ -217,6 +230,7 @@ async def apply_regex_import(
     if store is None or not getattr(store, "ready", False):
         return {"ready": False, "message": "存储未就绪"}
     existing = {str(x.get("name") or ""): x for x in await store.list_regex_lists()}
+    max_rules = regex_rule_limit(services)
     results = []
     for plan in parsed["plans"]:
         name = plan["name"]
@@ -242,7 +256,9 @@ async def apply_regex_import(
             targets = fields.get("targets") if isinstance(fields.get("targets"), list) else []
             await store.set_regex_targets(list_id, targets)
             pairs = [(x["pattern"], bool(x.get("enabled", True))) for x in plan["valid"]]
-            added, duplicate = await store.add_regex_rules(list_id, pairs, source="import")
+            added, duplicate = await store.add_regex_rules(
+                list_id, pairs, source="import", max_rules=max_rules
+            )
             existing[name] = {"id": list_id}
             results.append({
                 "name": name, "ok": True, "list_id": int(list_id),
@@ -268,4 +284,5 @@ __all__ = [
     "apply_regex_import",
     "build_regex_export",
     "parse_regex_import",
+    "regex_rule_limit",
 ]

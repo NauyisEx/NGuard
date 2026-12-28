@@ -74,14 +74,13 @@ _log = get_logger()
 #: 与内部设置 schema 的默认值一致（读配置失败时按它们走，并留痕）。
 DEFAULT_INTERVAL_SECONDS = 15
 DEFAULT_TTL_MINUTES = 60
-DEFAULT_MAX_ROWS = 500
+DEFAULT_LEDGER_KEEP_ROWS = 2500
 DEFAULT_MAX_ATTEMPTS = 5
 
 #: 本功能消费的配置键（契约测试会核对它们都在 schema 里存在）。
 BACKFILL_CONFIG_KEYS: tuple[str, ...] = (
     keys.ADV_JUDGE_BACKFILL_ENABLE,
     keys.ADV_JUDGE_BACKFILL_TTL_MINUTES,
-    keys.ADV_JUDGE_BACKFILL_MAX_ROWS,
     keys.ADV_JUDGE_BACKFILL_INTERVAL_SECONDS,
     keys.ADV_JUDGE_BACKFILL_MAX_ATTEMPTS,
 )
@@ -146,13 +145,6 @@ def _ttl_minutes(settings: Any) -> int:
     )
 
 
-def _max_rows(settings: Any) -> int:
-    return _int_setting(
-        settings, keys.ADV_JUDGE_BACKFILL_MAX_ROWS,
-        DEFAULT_MAX_ROWS, minimum=10,
-    )
-
-
 def _max_attempts(settings: Any) -> int:
     return _int_setting(
         settings, keys.ADV_JUDGE_BACKFILL_MAX_ATTEMPTS,
@@ -189,9 +181,8 @@ async def backfill_loop(
     """**长驻**补判任务。由主干调度与取消（见 ``main.py`` 的终止流程）。"""
     settings = services.get("settings")
     _log.info(
-        "[N-Guard] 断网补判任务已启动（轮询 %d 秒；队列上限 %d 条；等待上限 %d 分钟）",
+        "[N-Guard] 断网补判任务已启动（轮询 %d 秒；等待上限 %d 分钟）",
         _interval_seconds(settings),
-        _max_rows(settings),
         _ttl_minutes(settings),
     )
     # 启动自检：上次运行若在处理中途被杀，留下的 ``judging`` 行**不许重试**
@@ -260,7 +251,7 @@ async def run_backfill_tick(
 
     顺序是刻意的（与任务规格一致）：
     1. 闸门开着 ⇒ **整轮跳过**（网络还没回来，claim 了也只能推后）；
-    2. 先 ``expire_ttl`` / ``drop_oldest_over_limit`` **再** claim ——
+    2. 先 ``expire_ttl`` **再** claim ——
        反过来会让"刚领走的行"因为超限被删掉（那是"动作做了、记录没了"）；
     3. 每轮**只领一条**：补判本身要调模型 + 调平台，批量跑会长时间占住端口，
        也会让"一条卡住"变成"整队不动"。剩下的下一轮继续。
@@ -283,22 +274,16 @@ async def run_backfill_tick(
     expire = getattr(store, "expire_backfill_ttl", None)
     if callable(expire):
         expired = int(await expire(_ttl_minutes(settings), moment))
-    dropped = 0
-    drop = getattr(store, "drop_oldest_backfill", None)
-    if callable(drop):
-        dropped = int(await drop(_max_rows(settings)))
     #: 终态台账（done / dropped / unknown）只留最近一批 —— 与 `violations`
-    #: 同一条纪律：长期运行的表必须有保留上限，不能只增不减。
-    #: ⚠️ 单独一个计数（**不并进 dropped**）：``dropped`` 是「从待补判队列里
-    #: 丢掉了 N 条消息」（真的少做了一次补判），而台账裁剪删的是**已经处理完**
-    #: 的旧记录 —— 混在一起会让日志读起来像「又丢了 N 条」。
+    #: 同一条纪律：长期运行的表必须有保留上限，不能只增不减。待补判队列本身
+    #: 不再按条数裁剪，未到 TTL 的消息会保留等待补判。
     pruned = 0
     prune = getattr(store, "prune_backfill_ledger", None)
     if callable(prune):
-        pruned = int(await prune(max(500, _max_rows(settings) * 5)))
+        pruned = int(await prune(DEFAULT_LEDGER_KEEP_ROWS))
 
     # 删除审计：补判任务是定时清理 judge_backfill 的唯一入口。
-    total_removed = expired + dropped + pruned
+    total_removed = expired + pruned
     if total_removed > 0:
         record_audit = getattr(store, "record_deletion_audit", None)
         if callable(record_audit):
@@ -306,11 +291,10 @@ async def run_backfill_tick(
                 await record_audit(
                     source="backfill",
                     target="judge_backfill",
-                    scope="expire/drop/prune",
+                    scope="expire/prune",
                     removed=total_removed,
                     detail={
                         "expired": expired,
-                        "dropped": dropped,
                         "pruned_ledger": pruned,
                     },
                 )
@@ -322,7 +306,6 @@ async def run_backfill_tick(
         return {
             "skipped": "store_without_backfill",
             "expired": expired,
-            "dropped": dropped,
             "pruned": pruned,
         }
     row = await claim(moment)
@@ -330,7 +313,6 @@ async def run_backfill_tick(
         return {
             "claimed": 0,
             "expired": expired,
-            "dropped": dropped,
             "pruned": pruned,
         }
 
@@ -344,7 +326,7 @@ async def run_backfill_tick(
         now=moment,
     )
     result.update(
-        {"claimed": 1, "expired": expired, "dropped": dropped, "pruned": pruned}
+        {"claimed": 1, "expired": expired, "pruned": pruned}
     )
     return result
 
@@ -635,7 +617,7 @@ def _materials_of(row: Mapping[str, Any], *, policy: Any) -> dict[str, Any]:
 
     ★ 四个关键键的来龙去脉：
     * ``audit_text`` —— **判定输入**。优先用快照里的"未截断送审全文"（那正是
-      采集阶段合成的那一份），再按 ``collect_max_audit_chars`` 截一次
+      采集阶段合成的那一份），再按 ``max_text_chars`` 截一次
       （与采集阶段同一个上限，避免补判把一坨超长文本塞进提示词）。
     * ``wl_hits`` —— 词表命中（坑 1：禁言秒数的来源）。
     * ``context_entries`` / ``context`` —— 连带撤回与告警邮件都要（坑 2）。
@@ -644,7 +626,7 @@ def _materials_of(row: Mapping[str, Any], *, policy: Any) -> dict[str, Any]:
     """
     text = str(row.get("text") or "")
     rendered = str(row.get("raw_rendered") or "")
-    limit = int(getattr(policy, "collect_max_audit_chars", defaults.AUDIT_CHARS) or defaults.AUDIT_CHARS)
+    limit = int(getattr(policy, "max_text_chars", defaults.AUDIT_CHARS) or defaults.AUDIT_CHARS)
     audit_text = (rendered or text)[: max(256, limit)]
 
     entries = _entries_of(row)
@@ -852,7 +834,7 @@ __all__ = [
     "BACKFILL_FEATURE",
     "DEFAULT_INTERVAL_SECONDS",
     "DEFAULT_MAX_ATTEMPTS",
-    "DEFAULT_MAX_ROWS",
+    "DEFAULT_LEDGER_KEEP_ROWS",
     "DEFAULT_TTL_MINUTES",
     "MAIL_DISCLOSURE_PREFIX",
     "backfill_enabled",

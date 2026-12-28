@@ -41,7 +41,9 @@ from .log import get_logger
 _log = get_logger()
 
 
-def remember_message(services: Mapping[str, Any] | None, envelope: Any) -> bool:
+def remember_message(
+    services: Mapping[str, Any] | None, envelope: Any, *, policy: Any = None
+) -> bool:
     """把这条消息记进上下文历史。返回 ``False`` **只表示记账失败**。
 
     三种情况：
@@ -60,7 +62,12 @@ def remember_message(services: Mapping[str, Any] | None, envelope: Any) -> bool:
     if history is None:
         return True
     try:
-        history.remember(envelope)
+        keep_count = int(getattr(policy, "context_message_count", 0) or 0) if policy is not None else 0
+        keep_ttl = int(getattr(policy, "context_window_seconds", 0) or 0) if policy is not None else 0
+        try:
+            history.remember(envelope, keep_count=keep_count, keep_ttl=keep_ttl)
+        except TypeError:
+            history.remember(envelope)
     except Exception as exc:
         _log.warning("[N-Guard] 记入上下文历史失败：%s", type(exc).__name__)
         return False

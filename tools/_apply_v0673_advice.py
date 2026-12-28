@@ -42,15 +42,12 @@ SCHEMA = PLUGIN / "features" / "settings_schema.json"
 #: 新增一项时必须能一句话说清"为什么超了就没意义"，否则它该进 recommend_max。
 SEMANTIC: dict[str, str] = {
     "min_severity": "严重度是 0–10 的刻度，插件内部按这个刻度比较",
-    "advanced.severity_regex": "同上：严重度刻度 0–10",
-    "advanced.severity_image_black": "同上：严重度刻度 0–10",
     "advanced.judge_severity_min": "模型只能给 0–10 的严重度",
     "advanced.judge_severity_max": "模型只能给 0–10 的严重度",
     "vision_convert_quality": "JPEG 质量是百分比，>100 无意义",
     "notify_smtp_port": "TCP 端口只有 1–65535",
     "advanced.dedup_fingerprint_len": "指纹取自 sha256 十六进制串，最长 64 位",
     "advanced.wordlist_match_level": "匹配级别只有 0/1/2/3 四档，>3 与 3 等价",
-    "advanced.image_phash_max_distance": "汉明距离上限；≥64 就等于「永不相似」，再大没有新效果",
 }
 
 FIELD_LINE = re.compile(r'^( +)"([A-Za-z0-9_]+)": \{\s*$')

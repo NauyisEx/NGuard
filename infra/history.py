@@ -54,10 +54,12 @@ class MessageHistory:
 
     def configure(self, *, max_per_sender: int, ttl_seconds: int, text_len: int) -> None:
         """只在相关限制变化时调整已存在的队列，保留最近的完整记录。"""
-        max_per_sender = max(1, int(max_per_sender))
+        requested_count = max(1, int(max_per_sender))
+        max_per_sender = max(getattr(self, "max_per_sender", 1), requested_count)
         text_len = max(0, int(text_len))
-        self.ttl_seconds = max(60, int(ttl_seconds))
-        if self._by_sender and (max_per_sender != self.max_per_sender or text_len != self.text_len):
+        requested_ttl = max(60, int(ttl_seconds))
+        self.ttl_seconds = max(getattr(self, "ttl_seconds", 60), requested_ttl)
+        if self._by_sender and (max_per_sender != getattr(self, "max_per_sender", 0) or text_len != getattr(self, "text_len", 0)):
             for key, entries in self._by_sender.items():
                 self._by_sender[key] = deque(
                     (e for e in entries if not text_len or len(e.text) <= text_len),
@@ -68,7 +70,13 @@ class MessageHistory:
 
     # -- 写入 ---------------------------------------------------------------
 
-    def remember(self, envelope: MessageEnvelope) -> None:
+    def remember(
+        self,
+        envelope: MessageEnvelope,
+        *,
+        keep_count: int | None = None,
+        keep_ttl: int | None = None,
+    ) -> None:
         if not self.enabled:
             return
         text = envelope.text or ""
@@ -86,16 +94,22 @@ class MessageHistory:
             timestamp=float(envelope.timestamp),
         )
         key = self._sender_key(envelope)
+        capacity = max(self.max_per_sender, int(keep_count or 0))
+        self.max_per_sender = max(self.max_per_sender, capacity)
         bucket = self._by_sender.get(key)
         if bucket is None:
-            bucket = deque(maxlen=self.max_per_sender)
+            bucket = deque(maxlen=capacity)
+            self._by_sender[key] = bucket
+        elif bucket.maxlen != capacity:
+            bucket = deque(bucket, maxlen=capacity)
             self._by_sender[key] = bucket
         bucket.append(entry)
         self._by_sender.move_to_end(key)
         # 淘汰以**本条消息的时间戳**为参考，而不是墙上时钟。
-        # 用墙上时钟会把"事件时间戳与本地时钟有偏差"变成"刚写进去就被判过期"——
-        # 表现为上下文永远是空的，且完全查不出原因。
-        self._evict_senders(entry.timestamp)
+        # 用墙上时钟会把"事件时间戳与本地时钟有偏差"变成"刚写进去就被判过期"。
+        ttl = max(self.ttl_seconds, int(keep_ttl or 0))
+        self.ttl_seconds = ttl
+        self._evict_senders(entry.timestamp, ttl_seconds=ttl)
 
     # -- 读取 ---------------------------------------------------------------
 
@@ -167,9 +181,9 @@ class MessageHistory:
     def _sender_key(envelope: MessageEnvelope) -> str:
         return f"{envelope.platform_id}|{envelope.group_ref}|{envelope.sender_ref}"
 
-    def _evict_senders(self, reference: float) -> None:
+    def _evict_senders(self, reference: float, *, ttl_seconds: int | None = None) -> None:
         """按 TTL 淘汰过期发送者。``reference`` 是"现在"（以消息时间为准）。"""
-        cutoff = float(reference) - self.ttl_seconds
+        cutoff = float(reference) - (self.ttl_seconds if ttl_seconds is None else max(60, int(ttl_seconds)))
         for key in list(self._by_sender):
             bucket = self._by_sender[key]
             while bucket and bucket[0].timestamp < cutoff:

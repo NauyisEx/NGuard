@@ -11,7 +11,7 @@ import asyncio
 import time
 from typing import Any
 
-from core import keys, stage_budgets
+from core import keys, review_defaults as defaults, stage_budgets
 from core.commands import CommandContext, CommandResult
 from core.features import FeatureContext, FeatureSpec
 from core.log import get_logger
@@ -96,7 +96,7 @@ class ReportCommand:
             ) * max_senders
         limits = Limits.from_settings(settings)
         attachments = max(0, min(50, int(getattr(limits, "max_attachments", 12))))
-        hash_count = int(getattr(policy, "image_hash_max", 0) or 0) if bool(
+        hash_count = int(defaults.HASH_IMAGES) if bool(
             getattr(policy, "image_blacklist_enable", True)
         ) else 0
         vision_count = max(0, int(getattr(policy, "vision_image_max", 0) or 0))

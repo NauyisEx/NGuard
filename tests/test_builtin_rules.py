@@ -103,7 +103,7 @@ class BuiltinRuleIntegrationTests(unittest.IsolatedAsyncioTestCase):
         return WordlistStage(
             WordMatcher(self.store), self.store.defs_for_group,
             ocr=ocr, store=self.store,
-            settings=settings or Settings({**default_settings(), "advanced.ocr_enable": True}),
+            settings=settings or Settings(default_settings()),
             builtin_rule_defs=service.definitions_for_group,
         )
 
@@ -164,7 +164,7 @@ class BuiltinRuleIntegrationTests(unittest.IsolatedAsyncioTestCase):
         }]))
         base = ReviewContext(
             envelope=message(attachments=(attachment,)), policy=EffectivePolicy(),
-            settings=Settings({**default_settings(), "advanced.ocr_enable": True}),
+            settings=Settings(default_settings()),
             now=time.time(), materials={
                 "image_bytes": ((attachment.url, b"img"),), "image_slots": 1,
             },

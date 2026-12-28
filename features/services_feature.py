@@ -25,7 +25,6 @@ from infra.model_breaker import (
     DEFAULT_FAILURE_THRESHOLD,
     ModelBreaker,
 )
-from infra.model_pool import DEFAULT_WAIT_MS, ModelPool
 from infra.notifier import SmtpNotifier
 from infra.relay_router import SwitchableLlm
 from infra.relay_runtime import RelayRuntime
@@ -50,16 +49,11 @@ SERVICES_CONFIG_KEYS: tuple[str, ...] = (
     keys.NOTIFY_MAIL_FROM,
     keys.ADV_NOTIFY_SMTP_TIMEOUT,
     keys.ADV_API_TIMEOUT_SECONDS,
-    keys.ADV_MUTE_HARD_CAP_SECONDS,
     keys.ADV_STORAGE_RETENTION_DAYS,
     # 模型自动降级的三个可配项（改完立刻生效 —— 见 _build_llm 里的 refresh）。
     keys.ADV_JUDGE_BREAKER_THRESHOLD,
     keys.ADV_JUDGE_BREAKER_COOLDOWN_SECONDS,
     keys.ADV_JUDGE_NOTIFY_INTERVAL_MINUTES,
-    # 并发池的三个可配项（同样在 refresh 里热更新）。
-    keys.ADV_JUDGE_PARALLEL_ENABLED,
-    keys.ADV_JUDGE_MODEL_CONCURRENCY,
-    keys.ADV_JUDGE_CONCURRENCY_WAIT_MS,
     # 模型告警的独立开关与专用收件人。
     keys.ADV_JUDGE_ALERT_ENABLE,
     keys.ADV_JUDGE_ALERT_EMAIL_TO,
@@ -147,61 +141,6 @@ def _build_llm(services: Mapping[str, Any]) -> Any:
         clock=services.get("clock"),
     )
 
-    def _known_ids() -> set[str] | None:
-        """AstrBot 当前的模型 id 集合；**拿不到返回 None**（=这次不检查，而不是"全都匹配"）。
-
-        为什么不在这里自己遍历 context：取清单的取值链（``provider_config["id"]``
-        等几处兜底）在 :mod:`features.webui_settings` 里**只有一份** —— 另写一份必然漂移，
-        而漂移的表现是"面板下拉里的 id 与这里算出来的 id 不是同一批"，于是把好配置误报成错。
-        """
-        try:
-            from features.webui_settings import known_provider_ids
-
-            return known_provider_ids(context)
-        except Exception as exc:                 # noqa: BLE001 取不到清单不该影响审核
-            _log.warning("[N-Guard] 取模型清单失败（本次不做并发额度匹配检查）：%s",
-                         type(exc).__name__)
-            return None
-
-    # 并发池：**默认关闭** ⇒ 未配置时行为与改造前逐字相同（纯顺序降级）。
-    pool = ModelPool(
-        enabled=_bool_setting(settings, keys.ADV_JUDGE_PARALLEL_ENABLED, False),
-        concurrency=_lines_setting(settings, keys.ADV_JUDGE_MODEL_CONCURRENCY),
-        wait_ms=_int_setting(settings, keys.ADV_JUDGE_CONCURRENCY_WAIT_MS, DEFAULT_WAIT_MS),
-        clock=services.get("clock"),
-        known_providers=_known_ids(),
-    )
-    #: 上一次已经警告过的"没生效的额度项"。用来做到"**首次**出现才提醒" ——
-    #: ``_refresh`` 在**每条判定前**都会跑，每条消息刷一行会把日志淹掉，
-    #: 真正要看的时候反而找不到。问题消失后清空，下次再犯仍会警告（"改好了又改坏"也要能看见）。
-    warned_gaps: set[str] = set()
-
-    def _report_pool_gaps() -> None:
-        """把"并发额度写了却没生效"如实说出来 —— 这是本项目最怕的那类**静默失效**。"""
-        try:
-            diag = pool.diagnostics()
-        except Exception:                        # noqa: BLE001 诊断不该影响审核
-            return
-        unmatched = tuple(diag.get("unmatched") or ())
-        conflicts = tuple(diag.get("conflicts") or ())
-        gaps = unmatched + conflicts
-        if not gaps:
-            warned_gaps.clear()
-            return
-        if set(gaps) == warned_gaps:             # 同一批问题只提醒一次
-            return
-        warned_gaps.clear()
-        warned_gaps.update(gaps)
-        if unmatched:
-            _log.warning(
-                "[N-Guard] ⚠️ 有 %d 项并发额度**没匹配到任何已配置的模型**：%s。"
-                "被跳过的额度等于**不限流**（用户以为限住了，1302 会照旧复发）。"
-                "provider id **区分大小写**，请从面板的模型下拉框里直接复制。",
-                len(unmatched), "、".join(unmatched),
-            )
-        for note in conflicts:
-            _log.warning("[N-Guard] ⚠️ %s", note)
-
     def _notify_interval() -> int:
         return _int_setting(
             settings, keys.ADV_JUDGE_NOTIFY_INTERVAL_MINUTES,
@@ -211,8 +150,7 @@ def _build_llm(services: Mapping[str, Any]) -> Any:
     def _refresh() -> None:
         """每次判定前把可配项刷到最新 —— 面板改完**不必重启**。
 
-        ⚠️ 两处 `configure()` 都**不重置已有状态**：改阈值不该把"已经熔断的模型"
-        悄悄放出来，改并发额度也不该把"正在跑的那些请求"的在途计数抹掉。
+        `configure()` 不重置已有熔断状态，避免修改阈值时把已停用模型提前放出来。
         """
         breaker.configure(
             threshold=_int_setting(settings, keys.ADV_JUDGE_BREAKER_THRESHOLD,
@@ -221,15 +159,6 @@ def _build_llm(services: Mapping[str, Any]) -> Any:
                                           DEFAULT_COOLDOWN_SECONDS),
         )
         chain.configure(notify_interval_seconds=_notify_interval())
-        pool.configure(
-            enabled=_bool_setting(settings, keys.ADV_JUDGE_PARALLEL_ENABLED, False),
-            concurrency=_lines_setting(settings, keys.ADV_JUDGE_MODEL_CONCURRENCY),
-            wait_ms=_int_setting(settings, keys.ADV_JUDGE_CONCURRENCY_WAIT_MS, DEFAULT_WAIT_MS),
-            # 每次都重新核对"额度项还对不对得上模型"：模型可以在面板里增删改名，
-            # 而这一项配错了是**静默不限流** —— 必须每轮判定都能发现。
-            known_providers=_known_ids(),
-        )
-        _report_pool_gaps()
 
     def _recipients() -> str:
         """模型健康通知的收件人 —— 走 :func:`features.judge_alert.resolve_recipients` 的**四层回落**。
@@ -264,7 +193,6 @@ def _build_llm(services: Mapping[str, Any]) -> Any:
         recipients_getter=_recipients,
         notify_interval_seconds=_notify_interval(),
         clock=services.get("clock"),
-        pool=pool,
     )
     # 刷新回调在 chain 建好之后装 —— 这样 `_refresh` 里引用 `chain` 时
     # 它必然已经存在，不必依赖"调用时它已赋值"这种隐式前提。
@@ -287,30 +215,6 @@ def _int_setting(settings: Any, path: str, default: int) -> int:
         return int(settings.get_int(path, default))
     except Exception:
         return default
-
-
-def _bool_setting(settings: Any, path: str, default: bool) -> bool:
-    """读一个开关配置，读不到/读炸了都回默认值。"""
-    if settings is None:
-        return default
-    try:
-        return bool(settings.get_bool(path, default))
-    except Exception:
-        return default
-
-
-def _lines_setting(settings: Any, path: str) -> list[str]:
-    """读一个**列表**配置（并发额度清单：一行一项）。
-
-    刻意用 ``get_lines`` 而不是 ``get_items``：后者会按逗号/空格**再拆一次**，
-    而并发额度项本身可能带 ``@`` 与 ``=``（拆错一项就整项解析失败）。
-    """
-    if settings is None:
-        return []
-    try:
-        return [str(item) for item in settings.get_lines(path, ())]
-    except Exception:
-        return []
 
 
 async def _load_plugin_settings(services: Mapping[str, Any]) -> None:

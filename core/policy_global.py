@@ -19,7 +19,7 @@ from . import review_defaults as defaults
 from . import keys
 from .decision import parse_actions
 from .policy import (
-    RECALL_SCOPE_WINDOW,
+    RECALL_SCOPE_OFF,
     EffectivePolicy,
 )
 
@@ -47,21 +47,15 @@ def from_global(settings: Any) -> EffectivePolicy:
         exempt_users=tuple(settings.get_items(keys.EXEMPT_USERS, ())),
         exempt_group_admin=settings.get_bool(keys.EXEMPT_GROUP_ADMIN, False),
         review_card=settings.get_bool(keys.REVIEW_CARD, True),
-        collect_max_audit_chars=settings.get_int(
-            keys.ADV_COLLECT_MAX_AUDIT_CHARS, defaults.AUDIT_CHARS, minimum=256),
+        max_text_chars=settings.get_int(
+            keys.ADV_LIMITS_MAX_TEXT_CHARS, defaults.TEXT_CHARS, minimum=64),
         image_blacklist_enable=settings.get_bool(keys.IMAGE_BLACKLIST_ENABLE, True),
-        image_hash_max=settings.get_int(
-            keys.IMAGE_HASH_MAX, defaults.HASH_IMAGES, minimum=1),
         image_max_bytes=settings.get_int(
             keys.ADV_IMAGE_MAX_MB, defaults.IMAGE_MB, minimum=1)
         * 1024
         * 1024,
         image_timeout=settings.get_float(
             keys.ADV_IMAGE_TIMEOUT_SECONDS, 10.0, minimum=1.0),
-        image_phash_enable=settings.get_bool(keys.IMAGE_PHASH_ENABLE, True),
-        image_phash_max_distance=settings.get_int(
-            keys.ADV_IMAGE_PHASH_MAX_DISTANCE, 16, minimum=0, maximum=128
-        ),
         # 图片送审：这些是**群配置管辖**的字段，全局这里的值只是默认值
         vision_image_max=settings.get_int(
             keys.VISION_IMAGE_MAX, defaults.VISION_IMAGES, minimum=0),
@@ -109,9 +103,8 @@ def from_global(settings: Any) -> EffectivePolicy:
             keys.CONTEXT_MESSAGE_COUNT, 5, minimum=1),
         context_window_seconds=settings.get_int(
             keys.CONTEXT_WINDOW_SECONDS, 300, minimum=10),
-        recall_context=settings.get_bool(keys.RECALL_CONTEXT, False),
         recall_context_scope=settings.get_str(
-            keys.RECALL_CONTEXT_SCOPE, RECALL_SCOPE_WINDOW
+            keys.RECALL_CONTEXT_SCOPE, RECALL_SCOPE_OFF
         ),
         recall_context_max=settings.get_int(
             keys.ADV_RECALL_CONTEXT_MAX, 5, minimum=1),

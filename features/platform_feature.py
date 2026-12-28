@@ -46,7 +46,6 @@ PLATFORM_CONFIG_KEYS: tuple[str, ...] = (
     #:    "2 分钟撤回时限"**平台根本没执行**（150 / 300 / 600 秒的首次撤回、
     #:    5702 秒的撤回全部 ``ok``），那道预检**只可能**拦掉平台允许的撤回。
     #:    详见 ``features/moderation_common.RECALL_WINDOW_SECONDS`` 上方的实测表。
-    keys.ADV_MUTE_HARD_CAP_SECONDS,
     keys.ADV_EVENT_DEDUP_TTL_SECONDS,
     keys.ADV_EVENT_DEDUP_MAX_ENTRIES,
 )
@@ -108,8 +107,7 @@ def _build_platforms(services: Mapping[str, Any]) -> PlatformCache:
     return PlatformCache(
         api_timeout=settings.get_float(
             keys.ADV_API_TIMEOUT_SECONDS, 10.0, minimum=1.0),
-        mute_hard_cap_seconds=settings.get_int(
-            keys.ADV_MUTE_HARD_CAP_SECONDS, 2_592_000, minimum=60),
+        mute_hard_cap_seconds=2_592_000,
         on_sent=on_sent,
     )
 

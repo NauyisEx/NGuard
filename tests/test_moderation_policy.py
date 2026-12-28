@@ -44,7 +44,7 @@ from core.stages_builtin import (
 )
 from core.stages_context import ContextCollectStage
 from core.validator import Limits, validate_inbound
-from features.backfill_feature import DEFAULT_MAX_ROWS as BACKFILL_MAX_ROWS, _process_row
+from features.backfill_feature import _process_row
 from features.cache_feature import _build_dedup, _load_cache_settings
 from features.context_feature import _build_history, _load_history_settings
 from features.cache_feature import DedupWriteStage, ImageRepeatStage
@@ -64,10 +64,8 @@ from infra.groupfields import describe_for_panel, parse_field
 from infra.grouppolicy import GroupPolicy, GroupPolicyLayer, _daily_review_window_active
 from infra.grouptemplate import apply_template_to_group
 from infra.imagecache import ImageBlacklist
-from infra.model_pool import DEFAULT_WAIT_MS
 from infra.perceptual import HASH_CHARS
 from infra.storage import SqliteStore
-from infra.storage_raw import DEFAULT_MAX_ROWS
 from infra.wordlist import DEFAULT_FUZZY_BUDGET_MS, DEFAULT_FUZZY_MAX_CHARS, WordMatcher
 
 
@@ -369,16 +367,19 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([duration for kind, duration in calls if kind == ActionKind.MUTE], [90])
         self.assertEqual(len(await store.recent(group_ref="g")), 1)
 
-    async def test_ocr_reuses_download_takes_priority_and_respects_switch(self):
+    async def test_ocr_reuses_download_takes_priority_and_respects_table_switch(self):
         store = self.store
         lid = await store.upsert_def(name="本地识别", warn=True, ocr_image_text=True)
         await store.add_entries(lid, ["本地测试词"])
         media = SimpleNamespace(fetch=AsyncMock(return_value=SimpleNamespace(ok=True, data=b"image")))
         ocr = SimpleNamespace(recognize=AsyncMock(return_value=[{"status": "ok", "text": "本地测试词"}]))
+        settings = Settings()
         for enabled in (True, False):
+            await store.upsert_def(
+                list_id=lid, name="本地识别", warn=True, ocr_image_text=enabled
+            )
             media.fetch.reset_mock()
             ocr.recognize.reset_mock()
-            settings = Settings({"advanced.ocr_enable": enabled})
             rule = ProbeRule()
             ctx = ReviewContext(message(text="", attachments=pictures(1)),
                                 EffectivePolicy(actions=(), vision_normalize_enable=False,
@@ -428,21 +429,20 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(current["dedup"].image_ttl_seconds, 120 * 60)
             self.assertEqual(current["dedup"].image_max_hits, 4)
             self.assertEqual(current["history"].text_len, 5678)
-            self.assertEqual(current["history"].max_per_sender, 2)
 
         s = services()
         for i in range(5):
-            s["history"].remember(message(message_id=str(i)))
+            s["history"].remember(message(message_id=str(i)), keep_count=20, keep_ttl=600)
         save = build_write_handlers(s)["settings/save"]
         with patch("features.webui_actions.json_body", AsyncMock(return_value={})), \
                 patch("features.webui_actions.json_ok", side_effect=lambda data: data):
             result = await save(values={
                 "dedup_max_hits": 3, "dedup_image_ttl_minutes": 120, "dedup_image_max_hits": 4,
-                "advanced.limits_max_text_chars": 5678, "advanced.history_max_per_sender": 2,
+                "advanced.limits_max_text_chars": 5678,
             })
-        self.assertEqual(result["saved"], 5, result)
+        self.assertEqual(result["saved"], 4, result)
         self.assertFalse(result["needs_restart"])
-        self.assertEqual(s["history"].stats()["entries"], 2)
+        self.assertEqual(s["history"].stats()["entries"], 5)
         check_limits(s)
         await self.store.close()
         self.assertTrue(await self.store.initialize())
@@ -452,19 +452,14 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
         await _load_cache_settings(restored)
         check_limits(restored)
 
-    async def test_raw_trim_uses_transactional_counter(self):
-        db = self.store._conn
-        db.executemany("INSERT INTO raw_messages(ts,group_ref) VALUES (?, 'g')",
-                       [(i,) for i in range(201)])
-        db.commit()
-        trace = []
-        db.set_trace_callback(trace.append)
-        self.assertEqual(self.store._trim_raw(200), 1)
-        self.assertEqual(self.store._trim_raw(200), 0)
-        db.set_trace_callback(None)
-        self.assertFalse(any("count(*) from raw_messages" in sql.lower() for sql in trace))
-        self.assertEqual(await self.store.count_raw_messages(group_ref="g"), 200)
-        self.assertEqual(db.execute("SELECT MIN(id) FROM raw_messages").fetchone()[0], 2)
+    async def test_raw_archive_no_longer_trims_on_write(self):
+        for i in range(205):
+            result = await self.store.add_raw_message(
+                group_ref="g", rendered=f"message-{i}", message_id=f"m-{i}", payload={"i": i}
+            )
+            self.assertTrue(result["stored"])
+        self.assertEqual(await self.store.count_raw_messages(group_ref="g"), 205)
+        self.assertFalse(hasattr(self.store, "_trim_raw"))
 
 
 class LocalReviewTests(unittest.IsolatedAsyncioTestCase):
@@ -522,21 +517,20 @@ class LimitTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(limits, Limits())
         policy = from_global(settings)
         for field in ("vision_image_max", "vision_total_max_mb", "vision_convert_max_side",
-                      "image_hash_max", "image_max_bytes", "collect_max_audit_chars"):
+                      "image_max_bytes", "max_text_chars"):
             self.assertEqual(getattr(policy, field), getattr(EffectivePolicy(), field))
-        self.assertEqual(defaults["advanced.raw_archive_max_rows"], DEFAULT_MAX_ROWS)
-        self.assertEqual(defaults["advanced.wordlist_fuzzy_max_chars"], policy.collect_max_audit_chars)
-        self.assertEqual(DEFAULT_FUZZY_MAX_CHARS, policy.collect_max_audit_chars)
+        self.assertEqual(defaults["advanced.wordlist_fuzzy_max_chars"], policy.max_text_chars)
+        self.assertEqual(DEFAULT_FUZZY_MAX_CHARS, policy.max_text_chars)
         self.assertEqual(defaults["advanced.wordlist_fuzzy_budget_ms"], DEFAULT_FUZZY_BUDGET_MS)
-        self.assertEqual(defaults["advanced.judge_concurrency_wait_ms"], DEFAULT_WAIT_MS)
-        self.assertEqual(defaults["advanced.judge_backfill_max_rows"], BACKFILL_MAX_ROWS)
+        self.assertNotIn("advanced.judge_concurrency_wait_ms", defaults)
+        self.assertNotIn("advanced.raw_archive_max_rows", defaults)
+        self.assertNotIn("advanced.judge_backfill_max_rows", defaults)
         for key, actual in (("dedup_max_hits", RepeatDedup().max_hits),
                             ("dedup_image_ttl_minutes", RepeatDedup().image_ttl_seconds // 60),
                             ("dedup_image_max_hits", RepeatDedup().image_max_hits)):
             self.assertEqual(defaults[key], actual, key)
         self.assertEqual(defaults["advanced.judge_timeout_seconds"], review_defaults.JUDGE_TIMEOUT)
         self.assertLessEqual(policy.vision_image_max, limits.max_attachments)
-        self.assertEqual(policy.image_hash_max, limits.max_attachments)
         self.assertGreaterEqual(policy.vision_total_max_mb * 1048576, policy.image_max_bytes)
         self.assertNotIn("enforcement_mode", defaults)
 
@@ -594,8 +588,11 @@ class LimitTests(unittest.IsolatedAsyncioTestCase):
             media.fetch.reset_mock()
             ctx = ReviewContext(message(attachments=pictures(12)),
                                 EffectivePolicy(image_blacklist_enable=blacklist,
-                                                image_phash_enable=False, llm_enabled=llm,
-                                                vision_normalize_enable=False))
+                                                llm_enabled=llm,
+                                                vision_normalize_enable=False),
+                                extra={"image_blacklist": SimpleNamespace(
+                                    has_phash_entry=AsyncMock(return_value=False),
+                                )})
             if expected:
                 self.assertGreater(stage.timeout_budget(ctx), expected * ctx.policy.image_timeout)
             result = await StagePipeline([stage, VisionPrepareStage()]).run(ctx)

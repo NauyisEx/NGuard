@@ -153,15 +153,14 @@ def delete_block_reason(definition: Mapping[str, Any] | None) -> str:
 #: 条目哈希的字符集：sha256 十六进制。**不猜**别的形态。
 _HEX_RE = re.compile(r"^[0-9a-f]{16,64}$")
 
-#: 单次相似图片比对的感知指纹数量上限。原图和前缀通过复合主键独立查询。
+#: 相似图片匹配每批读取的感知指纹数量（后续批次继续扫描，不截断总量）。
 MAX_MATCH_ROWS = 20000
 
 #: ``defs`` 表里允许被"表设置"修改的列（白名单，不接受任意列名拼 SQL）。
 #: 感知哈希阈值的**内置默认值**（每张表自己存一个具体数字，这里是"新表建出来
 #: 是多少"以及"读到脏值回落成多少"的唯一出处）。
 #:
-#: 数值 16 来自实测（见 ``core/keys.py`` 里 ``ADV_IMAGE_PHASH_MAX_DISTANCE``
-#: 的注释）：现实转码最坏差 10 位、极端转码最坏 20 位，而"不同图"的距离
+#: 数值 16 来自实测校准：现实转码最坏差 10 位、极端转码最坏 20 位，而"不同图"的距离
 #: 地板是 106 位 ⇒ 16 既覆盖全部现实转码，离误判地板还有 90 位余量。
 #: ⚠️ ``infra/storage.py`` 的建表语句里也有一个 ``DEFAULT 16``（SQL 字面量，
 #: 无法引用 Python 常量）—— 两处必须一致，``tests/test_image_list_phash_migration.py``
@@ -799,11 +798,10 @@ class ImageListMixin:
         note: str = "",
         source: str = "manual",
         source_ref: str = "",
-        max_items: int = 0,
     ) -> tuple[bool, str]:
         """往某张表加一条。返回 ``(是否写入, 原因)``。
 
-        原因**必须**被调用方看到（不能只回一个 False）：``duplicate`` / ``full`` /
+        原因**必须**被调用方看到（不能只回一个 False）：``duplicate`` /
         ``bad_hash`` / ``not_ready``。本项目纪律：跳过与拒绝都要说清"为什么"。
         """
         if not self.ready:
@@ -815,15 +813,37 @@ class ImageListMixin:
             return await asyncio.to_thread(
                 self._add_item, _as_int(list_id), token,
                 str(phash or "").lower(), str(note or ""),
-                str(source or "manual"), str(source_ref or ""), _as_int(max_items),
+                str(source or "manual"), str(source_ref or ""),
             )
         except Exception as exc:  # noqa: BLE001
             _log.warning("[N-Guard] 写图片黑名单条目失败：%s", type(exc).__name__)
             return False, "error"
 
+    async def has_image_item(self, list_id: Any, digest: str) -> bool:
+        """主键查询某张表是否已有这张图（供导入预演，避免全表读取）。"""
+        if not self.ready:
+            return False
+        target_list = _as_int(list_id)
+        token = str(digest or "").strip().lower()
+        if target_list <= 0 or not token:
+            return False
+        try:
+            return await asyncio.to_thread(self._has_image_item, target_list, token)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[N-Guard] 查询图片黑名单条目失败：%s", type(exc).__name__)
+            return False
+
+    def _has_image_item(self, list_id: int, digest: str) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM image_list_items WHERE list_id = ? AND hash = ?",
+                (list_id, digest),
+            ).fetchone()
+        return row is not None
+
     def _add_item(
         self, list_id: int, digest: str, phash: str, note: str,
-        source: str, source_ref: str, max_items: int,
+        source: str, source_ref: str,
     ) -> tuple[bool, str]:
         if list_id <= 0:
             return False, "no_list"
@@ -843,12 +863,6 @@ class ImageListMixin:
                 )
                 self._conn.commit()
                 return False, "duplicate"
-            if max_items > 0:
-                (count,) = self._conn.execute(
-                    "SELECT COUNT(*) FROM image_list_items WHERE list_id = ?", (list_id,)
-                ).fetchone()
-                if int(count or 0) >= max_items:
-                    return False, "full"
             self._conn.execute(
                 "INSERT INTO image_list_items"
                 " (list_id, hash, phash, note, source, source_ref, created_at)"
@@ -1009,25 +1023,27 @@ class ImageListMixin:
         用户看到的"跟随全局"和实际数值对不上（2026-10-22 当场质疑）。
 
         精确匹配通过主键查询已保存的完整指纹和前缀，覆盖全部生效条目。
-        只有感知比对使用 ``row_budget``，超出时记录告警。
+        感知比对把 ``row_budget`` 作为每批读取条数并持续扫描全部条目。
         """
         if not self.ready:
             return []
         try:
+            requested = _as_int(row_budget, 0)
+            batch_size = requested if requested > 0 else MAX_MATCH_ROWS
             return await asyncio.to_thread(
                 self._match, str(group_ref or ""), str(digest or "").strip().lower(),
-                str(phash or "").strip().lower(),
-                max(1, _as_int(row_budget, MAX_MATCH_ROWS)),
+                str(phash or "").strip().lower(), batch_size,
             )
         except Exception as exc:  # noqa: BLE001
             _log.warning("[N-Guard] 匹配图片黑名单失败：%s", type(exc).__name__)
             return []
 
     def _match(
-        self, group_ref: str, digest: str, phash: str, row_budget: int,
+        self, group_ref: str, digest: str, phash: str, batch_size: int,
     ) -> list[dict[str, Any]]:
         from infra import perceptual
 
+        batch_size = max(1, int(batch_size or MAX_MATCH_ROWS))
         with self._lock:
             #: ❗ 必须用 `_lists_for_group_locked`（已持锁），不能调加锁版本 —— 会死锁。
             defs = self._lists_for_group_locked(group_ref)
@@ -1050,32 +1066,42 @@ class ImageListMixin:
                     if lid not in best or len(candidate) > len(best[lid]["hash"]):
                         best[lid] = {**by_id[lid], "via": "exact", "distance": 0, "hash": candidate}
 
-            # 精确命中的表已经确定。只读取其余启用相似比对且有可用指纹的条目。
-            ids = [lid for lid, d in by_id.items()
-                   if phash and lid not in best and d["phash_enable"] and d["phash_max_distance"] > 0]
-            rows = []
-            if ids:
-                marks = ",".join("?" for _ in ids)
-                rows = self._conn.execute(
-                    "SELECT list_id, hash, phash FROM image_list_items"
-                    f" WHERE list_id IN ({marks}) AND phash <> '' ORDER BY created_at DESC LIMIT ?",
-                    (*ids, row_budget + 1),
-                ).fetchall()
-        if len(rows) > row_budget:
-            _log.warning(
-                "[N-Guard] 图片黑名单相似比对超过预算（%d），可调整 advanced.image_list_match_rows",
-                row_budget,
-            )
-            rows = rows[:row_budget]
-
-        for list_id, raw_hash, stored in rows:
-            lid = int(list_id)
-            if lid in best:
-                continue
+        # 精确命中的表已经确定。其余启用了感知比对的表按批扫描全部条目，不因单批大小漏检。
+        ids = [lid for lid, d in by_id.items()
+               if phash and lid not in best and d["phash_enable"] and d["phash_max_distance"] > 0]
+        for lid in ids:
             info = by_id[lid]
-            distance = perceptual.distance(str(stored), phash)
-            if distance <= int(info["phash_max_distance"]):
-                best[lid] = {**info, "via": "phash", "distance": distance, "hash": str(raw_hash)}
+            cursor_time: float | None = None
+            cursor_hash = ""
+            while True:
+                with self._lock:
+                    if cursor_time is None:
+                        rows = self._conn.execute(
+                            "SELECT hash, phash, created_at FROM image_list_items"
+                            " WHERE list_id = ? AND phash <> ''"
+                            " ORDER BY created_at DESC, hash DESC LIMIT ?",
+                            (lid, batch_size),
+                        ).fetchall()
+                    else:
+                        rows = self._conn.execute(
+                            "SELECT hash, phash, created_at FROM image_list_items"
+                            " WHERE list_id = ? AND phash <> ''"
+                            " AND (created_at < ? OR (created_at = ? AND hash < ?))"
+                            " ORDER BY created_at DESC, hash DESC LIMIT ?",
+                            (lid, cursor_time, cursor_time, cursor_hash, batch_size),
+                        ).fetchall()
+                if not rows:
+                    break
+                for raw_hash, stored, created_at in rows:
+                    distance = perceptual.distance(str(stored), phash)
+                    if distance <= int(info["phash_max_distance"]):
+                        current = best.get(lid)
+                        if current is None or distance < int(current.get("distance") or 0):
+                            best[lid] = {**info, "via": "phash", "distance": distance, "hash": str(raw_hash)}
+                if len(rows) < batch_size:
+                    break
+                cursor_hash = str(rows[-1][0])
+                cursor_time = float(rows[-1][2])
         #: 排序：命中距更小优先（冲突时调用方只看第一条也能拿到最像的那个）
         return sorted(best.values(), key=lambda d: (int(d.get("distance") or 0), int(d["id"])))
 

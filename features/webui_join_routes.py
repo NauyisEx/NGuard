@@ -30,7 +30,6 @@ from core.ports import JOIN_OP_APPROVE, JOIN_OP_DECLINE
 from features.webui_groups_view import (
     build_group_admins,
     global_admins,
-    group_admin_max_of,
     save_group_admins,
 )
 from features.webui_io import (
@@ -216,13 +215,6 @@ def build_join_handlers(services: Mapping[str, Any]) -> dict[str, Any]:
         senders = parse_senders(data.get("senders"))
         if _flag(data.get("from_global")):
             senders = merge_with_global(services, senders)
-        cap = group_admin_max_of(services)
-        if len(senders) > cap:
-            return json_err(
-                f"名单最多 {cap} 条，这次提交了 {len(senders)} 条 —— "
-                "已拒绝保存（不静默截断）。请分批或精简后再存；"
-                "上限可在「设置 → 生效范围与豁免 → 本群管理员名单上限」调大。", 400,
-            )
         try:
             return json_ok(await save_group_admins(
                 services,

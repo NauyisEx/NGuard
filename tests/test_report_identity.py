@@ -112,7 +112,7 @@ class ReportTargetIdentityTests(unittest.IsolatedAsyncioTestCase):
             sender_ref=sender_ref, sender_name="被举报人", message_id=message_id,
             quote_ref="REFIDX_original_target_0001", message_ts=self.now - 5,
             payload=payload, rendered=content, extra=extra,
-            max_rows=None, now=self.now - 5,
+now=self.now - 5,
         )
         self.assertTrue(result["stored"], result)
 

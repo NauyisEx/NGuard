@@ -23,31 +23,9 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from core import keys
 from features.settings_meta import MAX_STRING_LEN, SECRET_KEYS
 from features.settings_schema import _iter_schema_fields, load_schema
 from features.settings_titles import is_group_scoped
-from infra.groupfield_parsers import _parse_concurrency_list
-
-#: 需要**跨项校验**的列表型键 → 校验器（可抛 ``ValueError``，原因原样显示在面板上）。
-#:
-#: 为什么这道关卡必须设在**保存路径**上：并发额度里"同一个额度组必须同一槽位数"
-#: 只有把**整份清单一起看**才知道。单项格式由 ``_parse_concurrency_entry`` 保证，
-#: 但 ``a=4@k, b=2@k`` 每一项都合法、合起来却矛盾 —— 运行期只能取最后一条
-#: （用户写在前面那个数字被**无声**覆盖）。而运行期**不许抛**（装配/运行期不能因
-#: 配置问题中断审核），所以"当场拦下并说清怎么做"只能在这里做。
-_LIST_VALIDATORS: Mapping[str, Any] = {
-    keys.ADV_JUDGE_MODEL_CONCURRENCY: _parse_concurrency_list,
-}
-
-
-def _cross_check(name: str, value: Any) -> Any:
-    """对登记过的列表键跑一次跨项校验；非法即抛 ``ValueError``。**原样返回 value**。"""
-    checker = _LIST_VALIDATORS.get(name)
-    if checker is not None and value not in (None, "", [], ()):
-        checker(value)
-    return value
-
 
 #: 提交里出现"按群配置"的键时的**可操作**错误。
 #:
@@ -140,7 +118,7 @@ def validate(values: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, str]]
             errors[name] = "这一项不能提交 null；要清空就提交空字符串"
             continue
         try:
-            accepted[name] = _cross_check(name, coerce_value(spec, value))
+            accepted[name] = coerce_value(spec, value)
         except ValueError as exc:
             errors[name] = str(exc)
     return accepted, errors

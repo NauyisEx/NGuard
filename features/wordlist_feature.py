@@ -54,6 +54,7 @@ WORDLIST_CONFIG_KEYS: tuple[str, ...] = (
     keys.ADV_WORDLIST_MATCH_LEVEL,
     keys.ADV_WORDLIST_FUZZY_MAX_CHARS,
     keys.ADV_WORDLIST_FUZZY_BUDGET_MS,
+    keys.ADV_WORDLIST_MAX_WORDS_PER_LIST,
 )
 
 #: 材料键（设计 §13.1 冻结）。
@@ -127,7 +128,7 @@ class WordlistStage:
 
     def timeout_budget(self, context: Any) -> float:
         """为可能串行的 OCR 留出每张图片的下载和识别时间。"""
-        if self._ocr is None or not self._setting_bool(keys.ADV_OCR_ENABLE, True):
+        if self._ocr is None:
             return 10.0
         urls = [a.url for a in context.envelope.attachments
                 if a.kind == AttachmentKind.IMAGE and a.url]
@@ -210,11 +211,7 @@ class WordlistStage:
         )
         if not subject.strip() and not body_text.strip() and not ocr_defs:
             return self._empty(context, "wordlist:empty_text", notes)
-        if ocr_defs and not self._setting_bool(keys.ADV_OCR_ENABLE, True):
-            notes.append("wordlist:ocr:disabled")
-            if local_ocr_required and image_count:
-                ocr_complete = False
-        elif ocr_defs and self._ocr is not None:
+        if ocr_defs and self._ocr is not None:
             try:
                 (
                     ocr_hits, ocr_notes, ocr_done, ocr_skipped,

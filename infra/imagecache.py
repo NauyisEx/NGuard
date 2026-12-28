@@ -138,9 +138,8 @@ class ImageBlacklist:
         * 旧的 :meth:`match` **保留原样** —— 面板的"按前缀解除"、迁移回退路径
           仍然走它，删掉会让老库再没有拦截能力。
 
-        ``default_severity`` 只用于**回退项**：旧表里的条目没有"表 severity"
-        这个概念，得由调用方把 ``advanced.severity_image_black`` 传进来。
-        给 0 会把整条判定的 severity 拉到 0、连阈值都过不了（等于静默放行）。
+        ``default_severity`` 只用于尚未迁移的旧表回退项；分表条目使用自己的
+        表级严重度。调用方传 0 会落在规则固定默认值 9 上，不会静默放行。
 
         **永不抛异常**：查询失败按"没命中"处理并留痕 —— 既不能变成放行的
         静默理由，也不能阻断审核。
@@ -162,9 +161,7 @@ class ImageBlacklist:
                         "digest": digest,
                         "phash": probe,
                     }
-                    #: ⚠️ **只有 >0 才传**：存储层 `_as_int(0)` 返回 0、再被
-                    #: `max(1, ...)` 夹成 1 ⇒ 传个 0 进去等于「只比对一条」，
-                    #: 那会让黑名单几乎全体失效，而且完全看不出来。
+                    #: 0 表示使用存储层的默认批大小（不再截断匹配范围）。
                     if int(row_budget or 0) > 0:
                         kwargs["row_budget"] = int(row_budget)
                     found = await finder(**kwargs)
@@ -192,8 +189,7 @@ class ImageBlacklist:
                 "notify": False,
                 "mute": False,
                 "mute_seconds": 0,
-                #: 旧条目没有"表 severity"，用调用方给的默认
-                #: （规则里就是 `advanced.severity_image_black`）。
+                #: 旧条目没有"表 severity"，用调用方传入的规则默认值。
                 "severity": int(default_severity or 0),
                 "global_scope": True,
                 "builtin": True,

@@ -16,7 +16,7 @@
 ------------------
 1. **预演必须能落库**：预演返回的每条都带 ``hash`` 与 ``phash``，前端原样提交即可；
    若预演只给"看起来会成功"，落库再算一次 —— 两次算不一致时用户无从判断。
-2. **数量必须如实**：``new`` / ``duplicate`` / ``invalid`` / ``full`` 分开报；
+2. **数量必须如实**：``new`` / ``duplicate`` / ``invalid`` 分开报；
    "导入了 20 张实际只进去 3 张"而只回一个 ok，是本项目最忌讳的静默少做。
 
 安全边界
@@ -61,7 +61,7 @@ _log = get_logger()
 #: 超了要**明确告诉用户分几批**，而不是"默默只处理前 20 个"。
 MAX_IMPORT_FILES = 20
 
-#: 每张表最多列出多少条（导出时没有这个上限，走分页累加）。
+#: 列表接口每页最多返回多少条。
 MAX_ITEMS_PAGE = 500
 
 #: 可被「表设置」修改的字段（白名单）。**不接受任意列名** —— 那是注入面。
@@ -131,28 +131,6 @@ def _phash_of(raw: bytes) -> tuple[str, str]:
     return probe, ""
 
 
-async def _existing_hashes(store: Any, list_id: int, cap: int) -> set[str]:
-    """读出这张表里**已有**的哈希（用于判重复）。
-
-    ``cap`` 是保护上限：读到上限就停，并在调用方如实说"重复判定可能不完整"。
-    这里刻意不静默：宁可承认"没比全"，也不要给出一个看起来精确的结论。
-    """
-    seen: set[str] = set()
-    offset = 0
-    while offset < cap:
-        page = await store.list_image_items(list_id, limit=MAX_ITEMS_PAGE, offset=offset)
-        if not page:
-            break
-        for row in page:
-            token = str(row.get("hash") or "")
-            if token:
-                seen.add(token)
-        if len(page) < MAX_ITEMS_PAGE:
-            break
-        offset += MAX_ITEMS_PAGE
-    return seen
-
-
 def build_imagelist_handlers(
     services: Mapping[str, Any],
     *,
@@ -166,19 +144,6 @@ def build_imagelist_handlers(
 
     def _store() -> Any:
         return services.get("store")
-
-    def _max_items() -> int:
-        """每表条目上限（配置项）。读不到返回 0 = 不限。"""
-        from core import keys
-
-        settings = services.get("settings")
-        getter = getattr(settings, "get_int", None)
-        if not callable(getter):
-            return 0
-        try:
-            return max(0, int(getter(keys.ADV_IMAGE_LIST_MAX_ITEMS, 0, minimum=0)))
-        except Exception:  # noqa: BLE001
-            return 0
 
     # -- 只读 ---------------------------------------------------------------
 
@@ -211,7 +176,7 @@ def build_imagelist_handlers(
         #: 与词表页**同一个来源**（`configured_groups`），群名口径不会漂。
         groups = await configured_groups(services)
         return json_ok({"ready": True, "lists": out, "count": len(out),
-                        "groups": groups, "max_items": _max_items()})
+                        "groups": groups})
 
     async def items(**kw: Any) -> Any:
         """某张表的条目（分页）。"""
@@ -484,17 +449,13 @@ def build_imagelist_handlers(
             definition = await store.get_image_list(list_id)
             if not definition:
                 return json_err("这张表不存在", 404)
-            capacity = _max_items()
             total_now = int(await store.count_image_items(list_id))
         except Exception as exc:  # noqa: BLE001
             return json_err(f"预演失败：{type(exc).__name__}", 503)
-        cap = capacity if capacity > 0 else 20_000
-        existing = await _existing_hashes(store, list_id, cap)
 
         rows: list[dict[str, Any]] = []
-        counts = {"new": 0, "duplicate": 0, "invalid": 0, "full": 0}
+        counts = {"new": 0, "duplicate": 0, "invalid": 0}
         seen_in_batch: set[str] = set()
-        room = max(0, capacity - total_now) if capacity > 0 else 10_000
         for index, entry in enumerate(raw_items):
             name = ""
             payload: Any = entry
@@ -530,17 +491,15 @@ def build_imagelist_handlers(
                 "phash_note": note,
                 "bytes": len(raw),
             })
-            if digest in existing or digest in seen_in_batch:
+            exists = digest in seen_in_batch
+            if not exists:
+                exists = bool(await store.has_image_item(list_id, digest))
+            if exists:
                 row.update({"status": "duplicate", "message": "表里已经有这张图"})
                 counts["duplicate"] += 1
-            elif room <= 0:
-                row.update({"status": "full",
-                            "message": "这张表已满，需要先清理或调大「单表条目上限」"})
-                counts["full"] += 1
             else:
                 row.update({"status": "new", "message": ""})
                 counts["new"] += 1
-                room -= 1
             seen_in_batch.add(digest)
             rows.append(row)
 
@@ -553,10 +512,8 @@ def build_imagelist_handlers(
                 "new": counts["new"],
                 "duplicate": counts["duplicate"],
                 "invalid": counts["invalid"],
-                "full": counts["full"],
                 #: 预演与实际落库**必须是同一批哈希**：前端把这个数量原样提交。
-                "max_items": capacity,
-                "existing": len(existing),
+                "existing": total_now,
             },
         })
 
@@ -575,7 +532,6 @@ def build_imagelist_handlers(
         if len(raw_items) > MAX_IMPORT_FILES:
             return json_err("一次最多落库 %d 条，请分批" % MAX_IMPORT_FILES, 413)
         note = str(data.get("note") or "批量导入").strip()[:MAX_NOTE_CHARS]
-        capacity = _max_items()
         added = duplicate = invalid = failed = 0
         reasons: dict[str, int] = {}
         list_name = ""
@@ -595,7 +551,7 @@ def build_imagelist_handlers(
             probe = str(entry.get("phash") or "")
             ok, reason = await store.add_image_item(
                 list_id, digest, phash=probe, note=note,
-                source="import", source_ref="", max_items=capacity,
+                source="import", source_ref="",
             )
             if ok:
                 added += 1

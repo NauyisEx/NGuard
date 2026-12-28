@@ -57,6 +57,7 @@ from core.keys import (
     ADV_WORDLIST_FUZZY_BUDGET_MS,
     ADV_WORDLIST_FUZZY_MAX_CHARS,
     ADV_WORDLIST_MATCH_LEVEL,
+    ADV_WORDLIST_MAX_WORDS_PER_LIST,
 )
 from core.log import get_logger
 from core.matcher import AhoCorasick
@@ -352,6 +353,16 @@ class WordMatcher:
             return self.level()
         return self.level_of_def(definition)
 
+    def _max_words_per_list(self) -> int:
+        if self._settings is None:
+            return MAX_WORDS_PER_LIST
+        try:
+            return max(1, int(self._settings.get_int(
+                ADV_WORDLIST_MAX_WORDS_PER_LIST, MAX_WORDS_PER_LIST, minimum=1
+            )))
+        except Exception:
+            return MAX_WORDS_PER_LIST
+
     def _fuzzy_max_chars(self) -> int:
         if self._settings is None:
             return DEFAULT_FUZZY_MAX_CHARS
@@ -614,7 +625,7 @@ class WordMatcher:
                     "[N-Guard] 词表 list_id=%s 词条数超过上限 %d，**已截断**"
                     "（超出的词不会参与匹配）",
                     list_id,
-                    MAX_WORDS_PER_LIST,
+                    self._max_words_per_list(),
                 )
             # 构建是 CPU 密集（十万词量级），丢线程池避免卡住事件循环
             bundle = await asyncio.to_thread(_build_bundle, split, capped=capped)
@@ -671,6 +682,7 @@ class WordMatcher:
         """
         assert self._store is not None
         raw: list[str] = []
+        limit = self._max_words_per_list()
         offset = 0
         capped = False
         first = True
@@ -689,10 +701,10 @@ class WordMatcher:
                 word = str(row.get("word") or "")
                 if not word:
                     continue
-                raw.append(word)
-                if len(raw) >= MAX_WORDS_PER_LIST:
+                if len(raw) >= limit:
                     capped = True
                     break
+                raw.append(word)
             if capped:
                 break
             offset += len(rows)
@@ -743,7 +755,7 @@ class WordMatcher:
         否则面板显示一个数、实际命中的是另一批词。
 
         Returns:
-            ``(生效条数, 是否被 :data:`MAX_WORDS_PER_LIST` 截断)``。
+            ``(生效条数, 是否被配置的单表加载上限截断)``。
         """
         if self._store is None:
             return 0, False
@@ -810,7 +822,7 @@ class WordMatcher:
         空白折叠）—— 词表里写 ``ABC`` 而群里发 ``abc`` 必须能命中，
         不归一就是"配了却不生效"，还顺带是个绕过面。归一后为空 / 重复的词
         **丢掉并计数上报**，不许静默参与匹配。
-        超过 :data:`MAX_WORDS_PER_LIST` 时**截断并如实上报** ``words_capped``。
+        超过配置的单表加载上限时**截断并如实上报** ``words_capped``。
 
         Args:
             words: 待试算的词条（字符串序列）。
@@ -823,9 +835,10 @@ class WordMatcher:
         """
         current = self.level() if level is None else wn.level_of(level)
         raw = [str(w) for w in (words or ()) if isinstance(w, (str, int, float))]
-        capped = len(raw) > MAX_WORDS_PER_LIST
+        limit = self._max_words_per_list()
+        capped = len(raw) > limit
         split = await asyncio.to_thread(
-            _split_words_sync, raw[:MAX_WORDS_PER_LIST], current, self._table()
+            _split_words_sync, raw[:limit], current, self._table()
         )
         bundle = await asyncio.to_thread(_build_bundle, split, capped=capped)
 

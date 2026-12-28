@@ -22,6 +22,7 @@ from typing import Any, Mapping
 from core.models import ActionKind
 from core.policy import (
     RECALL_SCOPE_DESIGNATED,
+    RECALL_SCOPE_OFF,
     RECALL_SCOPE_WINDOW,
 )
 
@@ -35,6 +36,7 @@ from .groupfield_parsers import (
     _parse_formats,
     _parse_image_format,
     _parse_members,
+    _parse_recall_scope,
     _parse_providers,
     _parse_recipients,
     _parse_time,
@@ -120,11 +122,10 @@ FIELD_SPECS: Mapping[str, tuple[Any, str]] = {
     "context_enabled": (_parse_bool, "上下文审核：附带同一发送者近期发言（开启 / 关闭）"),
     "context_message_count": (_make_int(1, 50), "最多附带同一发送者最近 N 条发言，历史另用一份合成文本预算，优先保留最新的完整消息"),
     "context_window_seconds": (_make_int(10, 86400), "同一发送者的发言时间窗（秒）"),
-    "recall_context": (_parse_bool, "连带撤回（只撤其中被判定参与违规的那几条）"),
     "recall_context_max": (_make_int(1, 50), "连带撤回最多撤几条（不含本条触发消息）"),
     "recall_context_scope": (
-        _parse_text,
-        "连带撤回范围（窗口内全撤 / 只撤模型指认的）",
+        _parse_recall_scope,
+        "连带撤回模式（关闭 / 只撤指认 / 窗口内全撤）",
     ),
 }
 
@@ -188,11 +189,10 @@ FIELD_KINDS: Mapping[str, tuple[str, tuple[str, ...]]] = {
     "context_enabled": ("bool", ()),
     "context_message_count": ("int", ()),
     "context_window_seconds": ("int", ()),
-    "recall_context": ("bool", ()),
     "recall_context_max": ("int", ()),
     "recall_context_scope": (
         "choice",
-        (RECALL_SCOPE_DESIGNATED, RECALL_SCOPE_WINDOW),
+        (RECALL_SCOPE_OFF, RECALL_SCOPE_DESIGNATED, RECALL_SCOPE_WINDOW),
     ),
 }
 
@@ -212,6 +212,7 @@ FIELD_OPTION_LABELS: Mapping[str, Mapping[str, str]] = {
     },
     "vision_convert_format": {"jpeg": "JPEG", "png": "PNG"},
     "recall_context_scope": {
+        RECALL_SCOPE_OFF: "不连带撤回",
         RECALL_SCOPE_WINDOW: "窗口内全撤（推荐：不依赖模型填字段）",
         RECALL_SCOPE_DESIGNATED: "只撤模型指认参与违规的那几条",
     },
@@ -234,8 +235,7 @@ _SECTION_FIELDS: Mapping[str, tuple[str, ...]] = {
     # 上下文审核与连带撤回（用户点名要这两项可配）
     "上下文审核与连带撤回": (
         "context_enabled", "context_message_count", "context_window_seconds",
-        "recall_context", "recall_context_max",
-        "recall_context_scope",
+        "recall_context_max", "recall_context_scope",
     ),
     "图片送审（视觉）": (
         "vision_provider_id",

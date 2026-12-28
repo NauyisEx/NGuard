@@ -18,7 +18,7 @@
 ----------
 1. 拿 ``context.raw_payload``（适配层从平台原始事件里原样带出来的整个结构）；
 2. **重新合成一次未截断的送审文本** —— 注意不是复用 ``materials["audit_text"]``：
-   那一份被 ``collect_max_audit_chars`` 截过（默认 20000 字），而复用它就等于
+   那一份被 ``max_text_chars`` 截过（默认 20000 字），而复用它就等于
    "把刚刚修好的截断问题又搬进数据库"；
 3. 两份一起落进 ``raw_messages``（``infra/storage_raw.py``）；
 4. 把「原始结构文本 + 未截断全文」放进 ``materials``，供告警邮件使用。
@@ -48,7 +48,7 @@ from core.context import (
 from core.features import FeatureContext, FeatureSpec
 from core.log import get_logger
 from core.stages import StageResult
-from infra.storage_raw import DEFAULT_MAX_PAYLOAD_CHARS, DEFAULT_MAX_ROWS
+from infra.storage_raw import DEFAULT_MAX_PAYLOAD_CHARS
 
 _log = get_logger()
 
@@ -58,7 +58,6 @@ DEFAULT_MAIL_MAX_KB = 256
 RAW_CONFIG_KEYS: tuple[str, ...] = (
     keys.RAW_ARCHIVE_ENABLE,
     keys.ADV_RAW_MAX_KB,
-    keys.ADV_RAW_MAX_ROWS,
     keys.ADV_RAW_MAIL_ENABLE,
     keys.ADV_RAW_MAIL_MAX_KB,
 )
@@ -112,7 +111,7 @@ async def archive_message(
         }
 
     # ``max_len=0`` = 不限长（见 core.collect.compose_audit_text_ex）。
-    # 刻意**重新合成**而不是复用 audit_text：那一份被 collect_max_audit_chars
+    # 刻意**重新合成**而不是复用 audit_text：那一份被 max_text_chars
     # 截过，复用等于把截断问题搬进数据库。
     if rendered is None:
         rendered, _reasons = compose_audit_text_ex(
@@ -124,9 +123,6 @@ async def archive_message(
         _reasons = ()
 
     max_chars = DEFAULT_MAX_PAYLOAD_CHARS
-    #: None = 不裁剪。只有 settings 存在且读到配置时才裁剪；不要在
-    #: “拿不到配置”时退回硬编码 20,000 —— 那会在生产里静默误删历史。
-    max_rows: int | None = None
     if settings is not None:
         max_chars = _kb_to_chars(
             settings.get_int(
@@ -134,8 +130,6 @@ async def archive_message(
                 minimum=1,
             )
         )
-        max_rows = settings.get_int(
-            keys.ADV_RAW_MAX_ROWS, DEFAULT_MAX_ROWS, minimum=100)
 
     result: dict[str, Any] = {
         "stored": False, "truncated": False, "bytes": 0,
@@ -174,7 +168,7 @@ async def archive_message(
                 # 判定时实际用的截断长度 —— 与本表的全文对照，
                 # 一眼看出"模型当时看到的是不是全部"。
                 "audit_max_chars": int(
-                    getattr(policy, "collect_max_audit_chars", 0) or 0
+                    getattr(policy, "max_text_chars", 0) or 0
                 ),
                 # 成员身份用于举报资格复核；即使原始 payload 被裁剪也能读取。
                 "role": str(
@@ -186,8 +180,6 @@ async def archive_message(
                 "raw_available": raw_payload is not None,
             }, skip_reason),
             max_payload_chars=max_chars,
-            max_rows=max_rows,
-            trim_source="skip_archive" if skip_reason else "inbound",
         )
     except Exception as exc:
         _log.warning("[N-Guard] 原始消息落盘异常：%s", type(exc).__name__)

@@ -285,24 +285,20 @@ def _collect(settings: Any, services: Mapping[str, Any]) -> list[str]:
             "（跨群生效，`admin_ids`）。"
         )
 
-    # 感知哈希开着、但**算不出来** —— 这是最容易变成"查不出来的静默失效"的一种：
-    # 开关是开的、面板上看起来一切正常，实际上一张图都没做相似比对，
-    # 于是"我拉黑了，别人换账号发还是能发"的老毛病原样复现。
-    if settings is not None and settings.get_bool(keys.IMAGE_PHASH_ENABLE, True):
-        try:
-            from infra import perceptual
+    # 感知哈希由每张图片黑名单表独立控制；缺 Pillow 时做不了相似比对，
+    # 必须明确告知，不能看起来像已经启用。
+    try:
+        from infra import perceptual
 
-            if not perceptual.available():
-                out.append(
-                    "⚠️ 已开启「图片感知哈希」，但本机缺少 **Pillow**，感知比对**完全没生效**"
-                    "—— 图片黑名单目前只做精确哈希比对，"
-                    "「同一张图被平台重新编码 / 换账号上传」依然会漏。\n"
-                    "   处理：给 AstrBot 的运行环境装 Pillow 后**整进程重启**"
-                    "（它属于可选增强，插件没有把它列为必需依赖，所以不会自动装上）。"
-                    "若不想装，请把该开关关掉，以免看着像开了。"
-                )
-        except Exception as exc:
-            _log.warning("[N-Guard] 自检读感知哈希可用性失败：%s", type(exc).__name__)
+        if not perceptual.available():
+            out.append(
+                "⚠️ 图片黑名单的感知哈希需要 **Pillow**，但本机未安装 —— "
+                "相似图片比对不会生效，目前只能做精确哈希比对。\n"
+                "   处理：给 AstrBot 运行环境安装 Pillow 后重启；"
+                "或在各图片黑名单表中关闭「感知哈希」。"
+            )
+    except Exception as exc:
+        _log.warning("[N-Guard] 自检读感知哈希可用性失败：%s", type(exc).__name__)
 
     # 群成员名录：开启时说出来（它记录"谁在群里、什么时候说话"，属敏感数据），
     # 并且**必须回答用户最关心的那个问题**：为什么列表里没有全部成员。

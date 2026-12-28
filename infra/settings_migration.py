@@ -45,8 +45,10 @@ __all__ = [
     "DEFAULT_BUMPS",
     "OCR_CONCURRENCY_MIGRATION_KEY",
     "SETTINGS_MIGRATION_KEY",
+    "migrate_removed_settings",
     "migrate_settings_defaults",
     "migrate_moderation_actions",
+    "REMOVED_SETTINGS_MARKER",
 ]
 
 #: 一次性迁移的标记键（写在 ``kv`` 表）。含义："**旧默认值已经被抬过了**"，
@@ -58,11 +60,10 @@ SETTINGS_MIGRATION_KEY = "settings_defaults_bumped_2026_10"
 OCR_CONCURRENCY_MIGRATION_KEY = "settings_defaults_bumped_ocr_concurrency_2026_12"
 
 #: ``(配置键, 旧默认, 新默认)``。**只在"值仍等于旧默认"时才抬** —— 用户改过的不动。
-#: 与 ``core/validator.py::Limits.max_text_chars`` / ``core/policy.py::collect_max_audit_chars``
+#: 与 ``core/validator.py::Limits.max_text_chars`` / ``core/policy.py::max_text_chars``
 #: 的新默认保持一致（那两处是"新装/未存过"时的兜底，本表是"存量行"的补救）。
 DEFAULT_BUMPS: tuple[tuple[str, Any, Any], ...] = (
     ("advanced.limits_max_text_chars", 2000, 4000),
-    ("advanced.collect_max_audit_chars", 4000, 8000),
 )
 
 
@@ -213,6 +214,160 @@ def _migrate_ocr_concurrency(conn: sqlite3.Connection) -> list[str]:
         key,
     )
     return [key]
+
+
+REMOVED_SETTINGS_MARKER = "removed_settings_cleanup_2026_12_v2"
+REMOVED_SETTING_KEYS: tuple[str, ...] = (
+    "advanced.group_admin_max", "advanced.members_max_rows",
+    "advanced.raw_archive_max_rows", "advanced.judge_backfill_max_rows",
+    "advanced.image_list_max_items", "image_phash_enable", "advanced.ocr_enable",
+    "advanced.group_policy_enable", "advanced.group_binding_enable",
+    "advanced.mute_hard_cap_seconds", "advanced.severity_image_black",
+    "image_hash_max", "advanced.collect_max_audit_chars", "recall_context",
+    "advanced.history_max_per_sender", "advanced.history_ttl_seconds",
+    "advanced.image_phash_max_distance", "advanced.rules_regex_enabled",
+    "advanced.rules_regex_patterns", "advanced.severity_regex",
+    "advanced.judge_parallel_enabled", "advanced.judge_model_concurrency",
+    "advanced.judge_concurrency_wait_ms",
+)
+
+
+def _decode(raw: Any, default: Any = None) -> Any:
+    if raw is None:
+        return default
+    try:
+        return json.loads(raw)
+    except (TypeError, ValueError):
+        return raw
+
+
+def _as_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    return str(value or "").strip().lower() in {"1", "true", "yes", "on", "enable", "enabled"}
+
+
+def _recall_scope(value: Any) -> str:
+    token = str(value or "").strip().lower()
+    return token if token in {"off", "designated", "window"} else "window"
+
+
+def migrate_removed_settings(conn: sqlite3.Connection) -> None:
+    """一次性清理已删除的设置，并把仍有意义的旧值迁移到新字段。"""
+    if _marker_exists(conn, REMOVED_SETTINGS_MARKER):
+        return
+
+    # 1) 旧「送审文本总长」并入统一长度上限：取两者较大值，避免升级后收紧。
+    limits_rows = dict(conn.execute(
+        "SELECT key, value FROM plugin_settings WHERE key IN (?, ?)",
+        ("advanced.limits_max_text_chars", "advanced.collect_max_audit_chars"),
+    ).fetchall())
+    if "advanced.collect_max_audit_chars" in limits_rows:
+        try:
+            legacy_total = max(64, int(_decode(limits_rows["advanced.collect_max_audit_chars"], 20000)))
+        except (TypeError, ValueError):
+            legacy_total = 20000
+        try:
+            current = max(64, int(_decode(limits_rows.get("advanced.limits_max_text_chars"), 20000)))
+        except (TypeError, ValueError):
+            current = 20000
+        merged = max(current, legacy_total)
+        conn.execute(
+            "INSERT INTO plugin_settings(key, value, updated_at)"
+            " VALUES (?, ?, strftime('%s','now'))"
+            " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            ("advanced.limits_max_text_chars", json.dumps(merged, ensure_ascii=False)),
+        )
+
+    # 2) 旧全局「图片感知哈希」关闭 → 下沉为现有图片表的关闭状态。
+    phash_row = conn.execute(
+        "SELECT value FROM plugin_settings WHERE key='image_phash_enable'"
+    ).fetchone()
+    if phash_row is not None and not _as_bool(_decode(phash_row[0], True)):
+        conn.execute("UPDATE image_list_defs SET phash_enable=0")
+
+    # 3) 旧布尔 + 范围合并成三态 scope（off / designated / window）。
+    legacy_global = dict(conn.execute(
+        "SELECT key, value FROM plugin_settings WHERE key IN (?, ?)",
+        ("recall_context", "recall_context_scope"),
+    ).fetchall())
+    global_enabled = _as_bool(_decode(legacy_global.get("recall_context"), False))
+    global_scope = _recall_scope(_decode(legacy_global.get("recall_context_scope"), "window"))
+    template_row = conn.execute(
+        "SELECT value FROM plugin_settings WHERE key='group_template'"
+    ).fetchone()
+    template = _decode(template_row[0], {}) if template_row is not None else {}
+    if not isinstance(template, dict):
+        template = {}
+    template_had_recall = "recall_context" in template or "recall_context_scope" in template
+    template_enabled = _as_bool(template.get("recall_context", global_enabled))
+    template_scope = _recall_scope(template.get("recall_context_scope", global_scope))
+    if legacy_global:
+        conn.execute(
+            "INSERT INTO plugin_settings(key, value, updated_at)"
+            " VALUES ('recall_context_scope', ?, strftime('%s','now'))"
+            " ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            (json.dumps(global_scope if global_enabled else "off"),),
+        )
+
+    group_rows = conn.execute(
+        "SELECT group_ref, field, value FROM group_policies"
+        " WHERE field IN ('recall_context', 'recall_context_scope')"
+    ).fetchall()
+    grouped: dict[str, dict[str, Any]] = {}
+    for group_ref, field, raw in group_rows:
+        grouped.setdefault(str(group_ref), {})[str(field)] = _decode(raw)
+
+    for group_ref, values in grouped.items():
+        enabled = _as_bool(values["recall_context"]) if "recall_context" in values else template_enabled
+        scope = _recall_scope(values.get("recall_context_scope", template_scope))
+        merged_scope = scope if enabled else "off"
+        conn.execute(
+            "INSERT INTO group_policies(group_ref, field, value, updated_at)"
+            " VALUES (?, 'recall_context_scope', ?, strftime('%s','now'))"
+            " ON CONFLICT(group_ref, field) DO UPDATE SET value=excluded.value,"
+            " updated_at=excluded.updated_at",
+            (group_ref, merged_scope),
+        )
+        conn.execute(
+            "DELETE FROM group_policies WHERE group_ref=? AND field='recall_context'",
+            (group_ref,),
+        )
+    conn.execute("DELETE FROM group_policies WHERE field='recall_context'")
+
+    if template_had_recall:
+        template.pop("recall_context", None)
+        template["recall_context_scope"] = template_scope if template_enabled else "off"
+        conn.execute(
+            "UPDATE plugin_settings SET value=?, updated_at=strftime('%s','now')"
+            " WHERE key='group_template'",
+            (json.dumps(template, ensure_ascii=False),),
+        )
+
+    # 4) 旧分群策略/群绑定功能门被显式关闭时，迁移为总开关关闭，避免升级后恢复审核。
+    gate_rows = dict(conn.execute(
+        "SELECT key, value FROM plugin_settings WHERE key IN (?, ?)",
+        ("advanced.group_policy_enable", "advanced.group_binding_enable"),
+    ).fetchall())
+    if any(not _as_bool(_decode(value, True)) for value in gate_rows.values()):
+        conn.execute(
+            "INSERT INTO plugin_settings(key, value, updated_at)"
+            " VALUES ('enabled', 'false', strftime('%s','now'))"
+            " ON CONFLICT(key) DO UPDATE SET value='false', updated_at=excluded.updated_at"
+        )
+        _log.warning(
+            "[N-Guard] 旧版「分群策略/群绑定」功能门曾被关闭，已迁移为总开关关闭，"
+            "避免升级后自动启用审核。需要审核时请在设置中重新打开总开关。"
+        )
+
+    # 5) 删除所有已废弃键。
+    placeholders = ",".join("?" for _ in REMOVED_SETTING_KEYS)
+    conn.execute(
+        f"DELETE FROM plugin_settings WHERE key IN ({placeholders})",
+        REMOVED_SETTING_KEYS,
+    )
+    _write_marker(conn, REMOVED_SETTINGS_MARKER)
+    conn.commit()
 
 
 def migrate_moderation_actions(conn: sqlite3.Connection) -> None:

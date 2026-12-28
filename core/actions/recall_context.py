@@ -38,6 +38,7 @@ from ..models import (
     ActionResult,
 )
 from ..ports import CAP_RECALL
+from ..policy import RECALL_SCOPE_OFF
 from .base import ActionContext
 #: ★ 复用**主撤回**的留痕写入路径（``recall.py`` 的 ``_write_recalled_evidence``）——
 #: 它带三档失败告警（没 store / 存储不支持 / 写失败）。两处各写一份必然漂移，
@@ -62,7 +63,8 @@ class RecallContextAction:
     def applies(self, ctx: ActionContext) -> bool:
         """只有本群开启“连带撤回”时才登记这个动作；否则不要产生无意义证据。"""
         policy = getattr(ctx, "policy", None)
-        return bool(getattr(policy, "recall_context", True))
+        scope = str(getattr(policy, "recall_context_scope", RECALL_SCOPE_OFF) or RECALL_SCOPE_OFF)
+        return scope != RECALL_SCOPE_OFF
 
     async def execute(self, ctx: ActionContext) -> ActionResult:
         if ctx.dry_run:

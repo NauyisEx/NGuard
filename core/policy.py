@@ -28,8 +28,9 @@ from .ducktype import is_effective_policy
 from .models import ActionKind
 
 #: 处置模式取值。
-#: 连带撤回范围的两个取值（与内部设置 schema 的 options 一致）。
-#: designated = 只撤模型指认参与违规的那几条；window = 窗口内全撤。
+#: 连带撤回模式的三个取值（与内部设置 schema 的 options 一致）。
+#: off = 关闭；designated = 只撤模型指认参与违规的那几条；window = 窗口内全撤。
+RECALL_SCOPE_OFF = "off"
 RECALL_SCOPE_DESIGNATED = "designated"
 RECALL_SCOPE_WINDOW = "window"
 
@@ -74,19 +75,12 @@ class EffectivePolicy:
     # 注：删除过 ``group_whitelist``（哪些群生效）与 ``link_*``（链接黑白名单）
     # 字段 —— 前者的职责由「每群一份配置」承担，后者整条链接通道已被移除。
     review_card: bool = True
-    collect_max_audit_chars: int = defaults.AUDIT_CHARS
+    max_text_chars: int = defaults.TEXT_CHARS
 
     # -- 图片哈希黑名单 -----------------------------------------------------
     image_blacklist_enable: bool = True
-    image_hash_max: int = defaults.HASH_IMAGES
     image_max_bytes: int = defaults.IMAGE_MB * 1024 * 1024
     image_timeout: float = 10.0
-    #: 感知哈希（pHash）开关。开 = 除了 sha256 精确比对，还做"同一张图、
-    #: 字节可以不同"的相似比对（QQ 会重新编码图片，只比 sha256 必然漏）。
-    #: 关 = 行为完全等同改造前（只比 sha256 前缀）。
-    image_phash_enable: bool = True
-    #: 感知哈希的精度：256 位指纹允许差多少位仍算同一张。见 core/keys.py 的取值依据。
-    image_phash_max_distance: int = 16
     # -- 图片送审（视觉判定）------------------------------------------------
     #
     # 字段名与配置键、群配置字段**三者同名** —— 少一层翻译就少一处漂移。
@@ -135,11 +129,9 @@ class EffectivePolicy:
     context_enabled: bool = False
     context_message_count: int = 5
     context_window_seconds: int = 300
-    recall_context: bool = False
     recall_context_max: int = 5
-    #: 连带撤回范围（``keys.RECALL_CONTEXT_SCOPE``）。默认 ``window``（窗口内全撤）
-    #: —— 用户 2026-10-04 的决定：不把「撤干净」押在模型填不填字段上。
-    recall_context_scope: str = RECALL_SCOPE_WINDOW
+    #: 连带撤回模式（``keys.RECALL_CONTEXT_SCOPE``）：off / designated / window。
+    recall_context_scope: str = RECALL_SCOPE_OFF
 
     # -- 规则通道开关（规则名 → 是否启用）----------------------------------
     #: 由 :func:`from_global` 填充。新增一条规则时，只需在那一处加一行，

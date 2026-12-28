@@ -217,10 +217,6 @@ async def _write_entry(
         if str(reason) == "duplicate":
             #: **重复不是失败**：这条一直在生效，如实说"已经有了"。
             return False, True, "", None
-        if str(reason) == "full":
-            return False, False, "", json_err(
-                "这张表已满（可在控制台调大「单表条目上限」，或先清理旧条目）", 409
-            )
         if str(reason) == "bad_hash":
             return False, False, "", json_err("图片哈希不合法（长度不足）", 400)
         return False, False, "", json_err("写入未生效（存储未就绪？）", 503)

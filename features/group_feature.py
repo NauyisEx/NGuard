@@ -31,7 +31,7 @@ from features.group_llm_commands import DisableGroupLlmCommand, EnableGroupLlmCo
 
 _log = get_logger()
 
-GROUP_CONFIG_KEYS: tuple[str, ...] = (keys.GROUP_POLICY_ENABLE,)
+GROUP_CONFIG_KEYS: tuple[str, ...] = ()
 
 #: 分发原因码：库里**有**配置、但那份配置的群标识与本群不是同一个字符串。
 #: 单独一个码（而不是混进 ``group_not_configured``）是为了让它**在面板计数里
@@ -350,14 +350,6 @@ async def _load_on_startup(services: Mapping[str, Any]) -> None:
 
 def install(ctx: FeatureContext) -> None:
     ctx.declare_keys(*GROUP_CONFIG_KEYS)
-
-    settings = ctx.service("settings")
-    if settings is not None and not settings.get_bool(keys.GROUP_POLICY_ENABLE, True):
-        # 总开关关闭：命令也不挂 —— 否则会出现"能设置但不生效"的迷惑状态。
-        # 走 disable() 而不是裸 return，避免启动自检谎报它在生效。
-        ctx.disable("按配置关闭")
-        _log.info("[N-Guard] 分群策略已按配置关闭")
-        return
 
     service = ctx.service("group_policies")
     layer = getattr(service, "layer", None)

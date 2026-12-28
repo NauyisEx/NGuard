@@ -19,7 +19,6 @@ from features.mention_commands import (
     _exempt_report,
     _extract_targets,
     _group,
-    _group_policy_enabled,
     _mention_limit,
     _no_target_hint,
     _sender,
@@ -155,14 +154,6 @@ async def _update_exempt(
     "一次 @ 一批人"时超出上限的人**没被处理**，这两个数会把这件事带进播报
     （两条返回路径——"无变化"与"写入成功"——都要带上，漏一条就是一次静默）。
     """
-    settings = ctx.settings
-    if settings is not None and not _group_policy_enabled(settings):
-        # 分群配置关着时免审名单不会生效 —— 现在写入就是"假成功"，故不写。
-        return (
-            "分群配置已在设置里关闭，本群免审名单不会生效。\n"
-            "请先在面板「高级」里开启「分群策略」，再执行本命令。"
-        )
-
     service = ctx.services.get("group_policies")
     if service is None:
         return "分群策略服务不可用，免审名单未改动。"

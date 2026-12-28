@@ -66,7 +66,6 @@ KEY_TITLES: Mapping[str, str] = {
     "enable_context_review": "上下文审核",
     "context_message_count": "附带历史条数",
     "context_window_seconds": "历史时间窗（秒）",
-    "recall_context": "连带撤回",
     # ── 违规处置 ──────────────────────────────────────────────────
     "min_severity": "处置最低严重度",
     "actions": "处置动作",
@@ -75,8 +74,6 @@ KEY_TITLES: Mapping[str, str] = {
     "punish_threshold": "禁言起始次数（新群默认）",
     # ── 图片与表情包 ──────────────────────────────────────────────
     "image_blacklist_enable": "图片黑名单",
-    "image_phash_enable": "图片感知哈希开关",
-    "image_hash_max": "单条算指纹张数",
     # 专用审图模型：只在消息**带图**时启用。用户可以把主模型换便宜、图片交给它。
     "vision_provider_id": "专用审图模型",
     "vision_image_max": "送审图片张数上限",
@@ -86,11 +83,7 @@ KEY_TITLES: Mapping[str, str] = {
     "vision_convert_format": "归一化目标格式",
     "vision_convert_max_side": "缩放长边上限",
     "vision_convert_quality": "转 JPEG 质量",
-    #: v0.67.2：这一项原先**没有中文标题**，面板上直接显示 `advanced.image_phash_max_distance`
-    #: —— 用户抱怨"小字写的是英文键名，我上哪找"。标题缺失也是同一类问题，一并补。
-    "image_list_max_items": "单表条目上限",
-    "image_list_match_rows": "相似图片比对条数上限",
-    "image_phash_max_distance": "图片指纹最大距离",
+    "image_list_match_rows": "相似图每批扫描条数",
     # ── 缓存与去重 ────────────────────────────────────────────────
     "dedup_enable": "复读去重",
     "dedup_cache_size": "去重缓存条数",
@@ -115,10 +108,8 @@ KEY_TITLES: Mapping[str, str] = {
     # 高级「通知」组：告警邮件是否附原始内容（标题与 raw_archive_enable 区分开）。
     "raw_archive_mail": "告警邮件附原始内容",
     # ── 群绑定 ────────────────────────────────────────────────────
-    "group_binding_enable": "群绑定",
-    "group_policy_enable": "分群策略",
     # ── 高级：字段上限 ────────────────────────────────────────────
-    "limits_max_text_chars": "送审文本上限",
+    "limits_max_text_chars": "送审文本长度上限",
     "limits_max_ref_chars": "标识长度上限",
     "limits_max_name_chars": "昵称长度上限",
     "limits_max_message_id_chars": "消息 ID 长度上限",
@@ -128,36 +119,29 @@ KEY_TITLES: Mapping[str, str] = {
     "limits_max_quoted": "引用段数上限",
     "limits_max_mention_ids": "被 @ 成员数上限",
     "limits_max_nest_depth": "嵌套深度上限",
-    "collect_max_audit_chars": "送审文本总长上限",
     # ── 高级：群成员名录 / 原始记录（v0.67.2 补齐标题：原先回退成英文键名）──
     "members_flush_after": "群成员名录批量落盘条数",
     "members_flush_interval_seconds": "群成员名录落盘间隔",
-    "members_max_rows": "群成员名录容量上限",
+    "exempt_users_limit": "免审名单人数上限",
+    "exempt_users_max_chars": "免审名单字符上限",
     "raw_archive_max_kb": "单条原始记录体积上限（KB）",
-    "raw_archive_max_rows": "原始记录总条数上限",
     "quote_lookup_window_hours": "引用反查时间范围（小时）",
     "quote_lookup_max_messages": "引用反查最多检查消息数",
     "raw_archive_mail_max_kb": "原始记录邮件附件体积上限（KB）",
     # 顶层「原始消息留痕」开关（与上面几个高级上限同属"原始记录"这一组）。
     "raw_archive_enable": "原始消息留痕",
-    # ── 高级：通道定级 ────────────────────────────────────────────
-    "severity_image_black": "图片黑名单严重度",
     # ── 高级：图片与表情包 ────────────────────────────────────────
     "image_max_mb": "单图体积上限",
     "image_timeout_seconds": "图片下载超时",
     "image_blacklist_min_prefix": "拉黑最短哈希前缀",
     # ── 高级：群绑定 ──────────────────────────────────────────────
     "binding_ttl_minutes": "绑定码有效期",
-    # ── 高级：链接 / 正则规则 ─────────────────────────────────────
     # ── 高级：语义判定 ────────────────────────────────────────────
     "judge_timeout_seconds": "模型调用超时",
     # 降级链 / 熔断（2026-10-05）。标题要短，解释放 schema 的 description。
     "judge_breaker_threshold": "连续失败几次停用",
     "judge_breaker_cooldown_seconds": "停用多久后恢复",
     "judge_notify_interval_minutes": "模型健康邮件间隔",
-    # 模型并发池（2026-10-06 用户要求"多模型并发使用"）。
-    "judge_parallel_enabled": "多模型并行分担",
-    "judge_model_concurrency": "模型并发额度",
     # 断网自动重试 / 网络闸门（2026-10-17：用户机器会断网几秒到数十秒再自动连上）。
     # 标题要短；"调大/调小会怎样"一律放 schema 的 description / hint。
     "judge_network_deadline_seconds": "断网重试预算",
@@ -170,7 +154,6 @@ KEY_TITLES: Mapping[str, str] = {
     # （2026-10-16 波次 1 已经踩过一次）。短标题 ≤10 字，"调大/调小会怎样"在 schema。
     "judge_backfill_enable": "断网补判",
     "judge_backfill_ttl_minutes": "补判等待上限",
-    "judge_backfill_max_rows": "补判队列上限",
     "judge_backfill_interval_seconds": "补判轮询间隔",
     "judge_backfill_max_attempts": "补判最多次数",
     "judge_trace_enable": "判定留痕",
@@ -182,10 +165,10 @@ KEY_TITLES: Mapping[str, str] = {
     "join_request_page_size": "每次拉取条数",
     "join_request_keep_days": "已处理记录保留天数",
     "join_request_poll_seconds": "自动刷新间隔", 
-    "group_admin_max": "本群管理员名单上限",
     "wordlist_fuzzy_max_chars": "模糊匹配文本上限",
     "wordlist_fuzzy_budget_ms": "模糊匹配时间预算",
-    "judge_concurrency_wait_ms": "并发等待上限（毫秒）",
+    "wordlist_max_words_per_list": "单张词表加载上限",
+    "regex_max_rules_per_list": "每个正则组规则数上限",
     "judge_severity_min": "严重度下钳制边界",
     "judge_severity_max": "严重度上钳制边界",
     "judge_category_len": "违规类别长度上限",
@@ -221,7 +204,6 @@ KEY_TITLES: Mapping[str, str] = {
     "notify_include_context": "告警邮件附上下文",
     # ── 高级：平台调用 ────────────────────────────────────────────
     "api_timeout_seconds": "平台调用超时",
-    "mute_hard_cap_seconds": "平台禁言硬上限",
     "event_dedup_ttl_seconds": "事件去重窗口",
     "event_dedup_max_entries": "事件去重容量",
     # ── 高级：存储与运维 ──────────────────────────────────────────
@@ -233,9 +215,7 @@ KEY_TITLES: Mapping[str, str] = {
     "dedup_fingerprint_len": "去重指纹长度",
     # ── 高级：上下文审核 ──────────────────────────────────────────
     "recall_context_max": "连带撤回条数上限",
-    "recall_context_scope": "连带撤回范围",
-    "history_max_per_sender": "每发送者历史条数",
-    "history_ttl_seconds": "历史保留时长",
+    "recall_context_scope": "连带撤回模式",
 }
 
 #: 主题级说明 —— 渲染在该主题块的**顶部**一行小字。

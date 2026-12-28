@@ -46,9 +46,6 @@ SCHEMA_PATH = Path(__file__).resolve().parent / "settings_schema.json"
 THEMES: tuple[tuple[str, str], ...] = (
     ("basic", "总开关与运行模式"),
     ("scope", "生效范围与豁免"),
-    # keyword 通道已删，但「通道定级」这一组（正则命中 / 图片哈希命中的**严重度**）还在，
-    # 所以这个主题保留，只是标题改成它现在真正装的东西。
-    ("keyword", "本地命中严重度（图片哈希）"),
     ("channels", "判定通道（正则规则）"),
     #: ★ 2026-10-19（v0.66.6）词表**匹配档位**是全局键，与"词表长什么样"（存库里）无关，
     #: 所以它需要一个自己的主题：塞进「运行参数」会让用户在"上限/超时"里找一个语义开关。
@@ -96,8 +93,6 @@ KEY_THEME: Mapping[str, str] = {
     "judge_system_prompt": "judge",
     # 图片与表情包
     "image_blacklist_enable": "vision",
-    "image_phash_enable": "vision",
-    "image_hash_max": "vision",
     "vision_image_max": "vision",
     "vision_total_max_mb": "vision",
     "vision_normalize_enable": "vision",
@@ -109,7 +104,6 @@ KEY_THEME: Mapping[str, str] = {
     "enable_context_review": "context",
     "context_message_count": "context",
     "context_window_seconds": "context",
-    "recall_context": "context",
     # 违规处置
     "min_severity": "enforce",
     "actions": "enforce",
@@ -139,23 +133,15 @@ KEY_THEME: Mapping[str, str] = {
     "dedup_image_max_hits": "dedup",
     # 存储与运维（原始消息留痕是**数据留存策略**，归这里而不是"判定通道"）
     "raw_archive_enable": "storage",
-    # 群绑定与面板
-    # ⚠️ 这里的「群绑定」三项（绑定开关 / 分群策略开关 / 面板开关）**已经搬进** ``advanced``
-    # （schema 里是 ``advanced.group_binding_enable`` 等），因此它们**不再有顶层键** ——
-    # 主题归属由 :data:`ADV_THEME` 的 ``"群绑定": "binding"`` 决定。
-    # 2026-10-13 实测：删掉这里原来的三条同名字顶层映射后，**没有任何字段的主题发生变化**
-    # （它们本来就是查不到的纯死映射）⇒ 已删，**别再回填**（回填只会让后来的人以为还有顶层键）。
-    # 判据是可复现的：把这几条加回去再跑 `build_settings_page`，渲染出的主题一模一样。
+    # 群绑定与面板：绑定始终保持可用，不再有功能门配置键。
 }
 
 #: ``advanced`` 里的 ``group`` 名 → 主题。
 ADV_THEME: Mapping[str, str] = {
     #: 「生效范围与豁免」原本只承载 ``exempt_users``（一个按群配置的字段，
     #: 因而不出现在设置页），所以从来没有过自己的高级分组。
-    #: 群成员名录的调优参数落在这里 —— 它与免审名单是同一件事的两面，
-    #: 用户从 ``members_enabled`` 往下找，认知路径最短。
+    #: 群成员名录与免审名单的高级上限落在这里，与「生效范围与豁免」同主题。
     "生效范围与豁免": "scope",
-    "通道定级": "keyword",
     # ⚠️ 「链接」这一组随链接通道一起删除，**别再回填**（见 KEY_THEME 里的同一句话）。
     #: v0.66.6：词表匹配档位 / 额外通道的两道上限（它们决定"命中判得宽不宽"，
     #: 与「判定通道」是同一层的问题，但词表是**本地**匹配，所以单独成主题）。

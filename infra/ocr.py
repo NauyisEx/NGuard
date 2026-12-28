@@ -104,14 +104,6 @@ class OcrService:
         except Exception:
             return str(default)
 
-    def enabled(self) -> bool:
-        if self._settings is None:
-            return True
-        try:
-            return bool(self._settings.get_bool(keys.ADV_OCR_ENABLE, True))
-        except Exception:
-            return True
-
     def engine(self) -> str:
         requested = self._str(keys.ADV_OCR_ENGINE, "auto").strip().lower()
         if requested in ENGINES:
@@ -298,8 +290,6 @@ class OcrService:
         """
         if not images:
             return []
-        if not self.enabled():
-            return [self._failure("", "OCR 总开关已关闭") for _ in images]
         name = str(engine or self.engine()).strip().lower()
         if name not in ENGINES:
             name = self.engine()

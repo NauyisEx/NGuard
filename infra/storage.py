@@ -75,7 +75,9 @@ from infra.local_rules_migration import migrate_legacy_regex_settings
 # OCR 结果（每图一条，供盘查；保留期跟随 raw）
 from infra.storage_ocr import OcrResultMixin
 # 一次性配置值迁移：逻辑在独立模块（本文件已超 400 行预算，按纪律不再往里堆）。
-from infra.settings_migration import migrate_moderation_actions, migrate_settings_defaults
+from infra.settings_migration import (
+    migrate_moderation_actions, migrate_removed_settings, migrate_settings_defaults,
+)
 from infra.storage_words import (
     KV_WORDLIST_VERSION,
     WORD_KIND_BLACKLIST,
@@ -464,6 +466,9 @@ CREATE TABLE IF NOT EXISTS image_list_items (
 -- 仅索引有感知指纹的条目。精确匹配直接使用表的复合主键。
 CREATE INDEX IF NOT EXISTS idx_image_items_phash_recent
     ON image_list_items(list_id, created_at DESC) WHERE phash <> '';
+-- 分批扫描使用 (created_at, hash) 做稳定游标；旧索引保留供统计/旧版本兼容。
+CREATE INDEX IF NOT EXISTS idx_image_items_phash_scan
+    ON image_list_items(list_id, created_at DESC, hash DESC) WHERE phash <> '';
 -- 断网补偿判定队列（2026-10-17）：断网期间模型判不了的消息**不丢**，网络恢复后补判。
 --
 -- 为什么快照必须**自包含**（存文本 / 上下文条目 / 词表命中 / 原始结构，不只存外键）：
@@ -691,8 +696,8 @@ CREATE TABLE IF NOT EXISTS builtin_rule_targets (
 CREATE INDEX IF NOT EXISTS idx_builtin_targets_group
     ON builtin_rule_targets (group_ref, rule_key);
 --: 删除审计（2026-11-02）：批量删除/清理动作的唯一落点。
---: 用户库曾出现 raw 在 01:09 被截断、维护日志全是 0；`_trim_raw` 与面板清理
---: 都不写日志，无法定责。本表记录来源/对象/范围/删除数/前后量/说明。
+--: 用户库曾出现 raw 在 01:09 被截断、维护日志全是 0；旧的写入裁剪路径
+--: 不写日志，无法定责。本表记录所有批量删除的来源/对象/范围/删除数/前后量/说明。
 CREATE TABLE IF NOT EXISTS deletion_audit (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     ts           REAL    NOT NULL,
@@ -1843,6 +1848,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
     #: 必须在**补列之后**：它要写 ``phash_enable`` 之外还要读它、并建群唯一索引。
     #: ⚠️ 顺序反了会在老库上直接抛 ``no such column``（新装永远测不出来）。
     migrate_image_lists_v2(conn)
+    # 旧设置键清理 + 旧值迁移：必须排在图片/词表/正则迁移之后。
+    migrate_removed_settings(conn)
     # 必须在补 message_ts 后建表达式索引。表达式与 storage_raw._where 保持一致。
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_raw_messages_effective_time "

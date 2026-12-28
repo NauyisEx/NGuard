@@ -58,7 +58,7 @@ def build_truncation_mail(
     env = context.envelope
     policy = context.policy
     limits = Limits.from_settings(settings) if settings is not None else Limits()
-    audit_limit = int(getattr(policy, "collect_max_audit_chars", defaults.AUDIT_CHARS) or defaults.AUDIT_CHARS)
+    audit_limit = int(getattr(policy, "max_text_chars", defaults.AUDIT_CHARS) or defaults.AUDIT_CHARS)
     audit_text = str((context.materials or {}).get("audit_text") or "")
     summary_len = _summary_len(settings)
     summary = _summarise(env, audit_text, summary_len, reasons)

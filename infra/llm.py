@@ -354,7 +354,7 @@ class AstrBotLlm:
                 self._last_failure_class = "provider"
                 _log.warning(
                     "[N-Guard] 语义判定被**限流**（并发/频率超限）—— 本次不重试，"
-                    "换下一个候选并对该额度组冷却退避。平台原话：%s",
+                    "交给降级链换下一个候选。平台原话：%s",
                     self._last_detail,
                 )
                 return "", REASON_RATE_LIMITED

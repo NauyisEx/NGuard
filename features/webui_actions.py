@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+from core import keys
 from core.log import get_logger
 from features.cache_feature import CACHE_CONFIG_KEYS, configure_cache, drop_dedup_cache
 from features.context_feature import CONTEXT_CONFIG_KEYS, configure_history
@@ -126,6 +127,14 @@ def build_write_handlers(services: Mapping[str, Any]) -> dict[str, Any]:
             configure_cache(dedup, settings)
         if accepted.keys() & set(CONTEXT_CONFIG_KEYS) and callable(getattr(history, "configure", None)):
             configure_history(history, settings)
+        if keys.ADV_WORDLIST_MAX_WORDS_PER_LIST in accepted:
+            matcher = _service("wordlist")
+            invalidate = getattr(matcher, "invalidate", None)
+            if callable(invalidate):
+                try:
+                    invalidate()
+                except Exception as exc:
+                    _log.warning("[N-Guard] 刷新词表缓存失败（%s）", type(exc).__name__)
         # 判定依据（阈值 / 词表 / 插件级提示词）变了 → 复读缓存立刻过期。
         # 不清的话，旧内容会被当成「已判过、不违规」直接略过，新依据永远不生效。
         drop_dedup_cache(services)

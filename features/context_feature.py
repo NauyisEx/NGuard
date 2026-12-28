@@ -19,7 +19,7 @@
 --------------
 
 * ``enable_context_review``：把历史发言**送进模型**（识别拆条绕过）；
-* ``recall_context``：判违规后**只把被判定参与违规的那几条**历史撤回
+* ``recall_context_scope``：判违规后按三态模式决定是否连带撤回历史
   （治"后半部分还挂着"，而不是把带进来的历史全删）。
 
 两者可以独立开启 —— 只想"判得更准"就开前者，还想"撤得更干净"再开后者。
@@ -44,10 +44,7 @@ CONTEXT_CONFIG_KEYS: tuple[str, ...] = (
     keys.ENABLE_CONTEXT_REVIEW,
     keys.CONTEXT_MESSAGE_COUNT,
     keys.CONTEXT_WINDOW_SECONDS,
-    keys.RECALL_CONTEXT,
     keys.ADV_RECALL_CONTEXT_MAX,
-    keys.ADV_HISTORY_MAX_PER_SENDER,
-    keys.ADV_HISTORY_TTL_SECONDS,
     keys.ADV_LIMITS_MAX_TEXT_CHARS,
 )
 
@@ -67,16 +64,8 @@ def _build_history(services: Mapping[str, Any]) -> MessageHistory:
 
 def configure_history(history: MessageHistory, settings: Any) -> None:
     history.configure(
-        max_per_sender=settings.get_int(
-            keys.ADV_HISTORY_MAX_PER_SENDER,
-            DEFAULT_MAX_PER_SENDER,
-            minimum=1,
-        ),
-        ttl_seconds=settings.get_int(
-            keys.ADV_HISTORY_TTL_SECONDS,
-            DEFAULT_TTL_SECONDS,
-            minimum=60,
-        ),
+        max_per_sender=DEFAULT_MAX_PER_SENDER,
+        ttl_seconds=DEFAULT_TTL_SECONDS,
         text_len=settings.get_int(
             keys.ADV_LIMITS_MAX_TEXT_CHARS, defaults.TEXT_CHARS, minimum=64),
     )

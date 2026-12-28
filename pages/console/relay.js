@@ -95,7 +95,7 @@
     left.appendChild(E("p", { class: "hint", style: "margin:9px 0 0" },
       data.mode === "relay"
         ? "中转站池接管新的大模型审核。分群原有模型选择暂不参与调用，分群大模型开关、定时审核和本地规则仍然有效。"
-        : "继续使用各群原来的主模型、降级顺序和并发池。已经配置的中转站线路不会收到审核请求。"));
+        : "继续使用各群原来的主模型和降级顺序。已经配置的中转站线路不会收到审核请求。"));
     var right = E("div", { class: "relay-live-state" });
     right.appendChild(E("span", { class: "relay-live-dot" + (data.mode === "relay" ? "" : " off") }));
     var copy = E("div");
@@ -115,7 +115,7 @@
     if (patch.mode_enabled === false) {
       var ok = await ctx.confirmDialog({
         title: "切回 AstrBot 模型模式？",
-        lines: ["切换只影响之后开始的审核。原有 AstrBot 模型、降级链和并发池配置会恢复使用。"],
+        lines: ["切换只影响之后开始的审核。原有 AstrBot 模型和降级链配置会恢复使用。"],
         confirmText: "切回 AstrBot 模型"
       });
       if (!ok) return;

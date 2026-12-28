@@ -20,12 +20,8 @@ from features.webui_ocr import build_ocr_readiness
 
 
 class _Settings:
-    def __init__(self, *, enabled=True, engine="auto"):
-        self.enabled = enabled
+    def __init__(self, *, engine="auto"):
         self.engine = engine
-
-    def get_bool(self, key, default=False):
-        return self.enabled if key == "advanced.ocr_enable" else default
 
     def get_str(self, key, default=""):
         return self.engine if key == "advanced.ocr_engine" else default
@@ -46,7 +42,7 @@ class _Ocr:
 class OverviewOcrReadinessTests(unittest.TestCase):
     def test_no_installed_engine_is_a_confirmed_warning_state(self) -> None:
         state = build_ocr_readiness({
-            "settings": _Settings(enabled=True, engine="auto"),
+            "settings": _Settings(engine="auto"),
             "ocr": _Ocr(set(), "rapidocr"),
         })
         self.assertTrue(state["known"])
@@ -58,7 +54,7 @@ class OverviewOcrReadinessTests(unittest.TestCase):
 
     def test_installed_other_engine_does_not_mask_unavailable_selection(self) -> None:
         state = build_ocr_readiness({
-            "settings": _Settings(enabled=True, engine="rapidocr"),
+            "settings": _Settings(engine="rapidocr"),
             "ocr": _Ocr({"paddleocr"}, "rapidocr"),
         })
         self.assertEqual(state["available_engines"], ["paddleocr"])

@@ -45,7 +45,6 @@ MAINTENANCE_CONFIG_KEYS: tuple[str, ...] = (
     keys.ADV_STORAGE_RETENTION_DAYS,
     _EVIDENCE_RETENTION_KEY,
     keys.ADV_ADMIN_AUDIT_RETENTION_DAYS,
-    keys.ADV_MEMBERS_MAX_ROWS,
 )
 
 
@@ -104,9 +103,7 @@ async def run_maintenance(services: Mapping[str, Any]) -> Mapping[str, int]:
         result["purged_violations"] = 0
 
     # 原始消息留痕：按**同一个**保留期清理。
-    # 为什么必须在这里清（而不是靠 raw_archive_max_rows 兜底）：
-    # 条数上限只保证"表不会无限大"，但**敏感数据留得越久风险越高** ——
-    # 用户要的是"留得多"，不是"永久留"。保留期到了就该走。
+    # 用户要求不再按总条数自动裁剪；时间保留期是唯一的自动清理规则。
     # 保留期由**存储层自己**决定（不在这里传值）：违规记录与原始消息共用
     # ``advanced.storage_retention_days``，只有一个来源才不会漂移。
     purge_raw = getattr(store, "purge_raw_messages", None)
@@ -207,10 +204,8 @@ async def run_maintenance(services: Mapping[str, Any]) -> Mapping[str, int]:
     else:
         result["interrupted_admin_audit"] = 0
 
-    # 群成员名录：先把内存待刷落盘（否则清理看不见它们），再按保留期清 + 裁上限。
-    #
-    # ⚠️ 顺序不能反：**先刷盘再清理**。反过来的话，内存里攒的记录会在
-    # 清理之后才落盘 —— 于是"刚清掉的老人又被写回来"，看起来像清除没生效。
+    # 群成员名录只做内存待刷落盘，不再按保留期或条数自动删除成员资料。
+    # 用户要求保留的名录只能在「数据清理」页显式清理。
     registry = services.get("members")
     if registry is not None:
         try:
@@ -219,26 +214,6 @@ async def run_maintenance(services: Mapping[str, Any]) -> Mapping[str, int]:
                 result["members_flushed"] = flushed
         except Exception as exc:
             _log.warning("[N-Guard] 群成员名录刷盘失败：%s", type(exc).__name__)
-        purge_members = getattr(store, "purge_group_members", None)
-        if callable(purge_members):
-            try:
-                result["purged_group_members"] = int(
-                    await purge_members(before=time.time()
-                                        - float(getattr(store, "_retention_days", 90) or 90) * 86400.0)
-                )
-            except Exception as exc:
-                _log.warning("[N-Guard] 清理过期群成员记录失败：%s", type(exc).__name__)
-                result["purged_group_members"] = -1
-        trim_members = getattr(store, "trim_group_members", None)
-        if callable(trim_members):
-            try:
-                cap = 100_000
-                if settings is not None:
-                    cap = settings.get_int(
-                        keys.ADV_MEMBERS_MAX_ROWS, 100_000, minimum=100)
-                result["trimmed_group_members"] = int(await trim_members(cap))
-            except Exception as exc:
-                _log.warning("[N-Guard] 裁剪群成员名录失败：%s", type(exc).__name__)
 
     # 历史发言缓存是内存结构，TTL 在写入时惰性淘汰；
     # 这里主动清一次，避免"长期没消息但内存不释放"。
@@ -293,9 +268,6 @@ async def run_maintenance(services: Mapping[str, Any]) -> Mapping[str, int]:
              {"includes": "judge_calls", "retention_days": _store_retention_days(store)}),
             ("raw_messages", "purged_raw_messages", "retention",
              {"retention_days": _store_retention_days(store)}),
-            ("group_members", "purged_group_members", "retention",
-             {"retention_days": _store_retention_days(store)}),
-            ("group_members", "trimmed_group_members", "max_rows", {}),
             ("dedup_cache", "purged_dedup_cache", "ttl", {}),
             ("relay_metrics", "purged_relay_metrics", "retention",
              {"retention_days": 7}),

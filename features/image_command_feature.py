@@ -25,7 +25,6 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from core import keys
 from core.commands import CommandContext, argument_tokens
 from core.features import FeatureContext, FeatureSpec
 from core.log import get_logger
@@ -55,13 +54,9 @@ _FETCH_FAILURE: dict[str, str] = {
 }
 
 #: 写入失败的原因码 → 给群里的人一句**能指导下一步**的话。
-#: 存储层会返回 ``duplicate`` / ``full`` / ``bad_hash`` / ``not_ready`` /
-#: ``no_list`` / ``error``；**每一条都要有人话**，否则用户只会看到"没成功"。
+#: 存储层会返回 ``duplicate`` / ``bad_hash`` / ``not_ready`` / ``no_list`` /
+#: ``error``；**每一条都要有人话**，否则用户只会看到"没成功"。
 _WRITE_FAILURE: dict[str, str] = {
-    "full": (
-        "本群的黑名单表已满（可在控制台调大「单表条目上限」，或先清理旧条目），"
-        "本次未拉黑。"
-    ),
     "bad_hash": "这张图算出的哈希不合法（长度不足），未拉黑。",
     "not_ready": "存储未就绪，本次未拉黑。请稍后重试或检查插件日志。",
     "no_list": "本群的图片黑名单表不存在，未拉黑。请检查插件日志。",
@@ -74,22 +69,6 @@ _QUOTED_GUIDANCE = (
     "    请把那张图片直接发出来，并在同一条消息里写上「群守卫拉黑」。\n"
     "    这条命令只把图拉进**本群**的黑名单；全局拉黑要由管理员在控制台清空。"
 )
-
-
-def _max_items(ctx: Any) -> int:
-    """每张表的条目上限（``advanced.image_list_max_items``）。
-
-    读不到就返回 ``0`` = **不限**：这里刻意不写死一个数字 —— 写死会让面板上的
-    那项配置"看着生效、实际没有"，那是本项目查过多次的一类缺陷。
-    """
-    settings = getattr(ctx, "settings", None)
-    getter = getattr(settings, "get_int", None)
-    if not callable(getter):
-        return 0
-    try:
-        return max(0, int(getter(keys.ADV_IMAGE_LIST_MAX_ITEMS, 0, minimum=0)))
-    except Exception:  # noqa: BLE001
-        return 0
 
 
 def _wants_global(text: str) -> bool:
@@ -429,7 +408,6 @@ class ImageBlacklistCommand:
                 note=note,
                 source="command",
                 source_ref=source_ref,
-                max_items=_max_items(ctx),
             )
         except Exception as exc:  # noqa: BLE001
             return (f"写入黑名单失败（{type(exc).__name__}），未生效。", False)

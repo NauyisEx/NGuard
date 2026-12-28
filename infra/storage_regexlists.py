@@ -286,12 +286,13 @@ class RegexListMixin:
 
     async def add_regex_rules(
         self, list_id: int, patterns: Sequence[tuple[str, bool]],
-        *, source: str = "manual",
+        *, source: str = "manual", max_rules: int | None = None,
     ) -> tuple[int, int]:
         if not self.ready:
             raise RuntimeError("存储未就绪")
         if not patterns:
             return 0, 0
+        limit = MAX_REGEX_RULES if max_rules is None else max(1, int(max_rules))
         compiled: list[tuple[str, bool]] = []
         for pattern, enabled in patterns:
             compile_pattern(pattern)  # 非法直接抛 RegexPatternError
@@ -317,9 +318,9 @@ class RegexListMixin:
                     existing.add(pattern)
                     new_rules.append((pattern, enabled))
                 total = len(existing)
-                if total > MAX_REGEX_RULES:
+                if total > limit:
                     raise ValueError(
-                        f"每个规则组最多 {MAX_REGEX_RULES} 条规则，当前已有 "
+                        f"每个规则组最多 {limit} 条规则，当前已有 "
                         f"{total - len(new_rules)} 条，本次新增 {len(new_rules)} 条"
                     )
                 now = time.time()

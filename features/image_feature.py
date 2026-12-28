@@ -65,13 +65,9 @@ DEFAULT_MAX_IMAGES = defaults.HASH_IMAGES
 
 IMAGE_CONFIG_KEYS: tuple[str, ...] = (
     keys.IMAGE_BLACKLIST_ENABLE,
-    keys.IMAGE_PHASH_ENABLE,
-    keys.IMAGE_HASH_MAX,
     keys.ADV_IMAGE_MAX_MB,
     keys.ADV_IMAGE_TIMEOUT_SECONDS,
     keys.ADV_IMAGE_BLACKLIST_MIN_PREFIX,
-    keys.ADV_IMAGE_PHASH_MAX_DISTANCE,
-    keys.ADV_SEVERITY_IMAGE_BLACK,
 )
 
 
@@ -170,7 +166,7 @@ class ImageHashStage:
     @staticmethod
     def _limit(policy: Any) -> int:
         # 图片黑名单和视觉送审是两条独立通道，额外下载的图片可共享。
-        hash_need = max(0, int(policy.image_hash_max)) if policy.image_blacklist_enable else 0
+        hash_need = DEFAULT_MAX_IMAGES if policy.image_blacklist_enable else 0
         checker = getattr(policy, "rule_enabled", None)
         enabled = checker("llm", True) if callable(checker) else getattr(policy, "llm_enabled", True)
         vision_need = max(0, int(getattr(policy, "vision_image_max", 0))) if enabled else 0
@@ -208,10 +204,9 @@ class ImageHashStage:
         phash_unstable = 0
         phash_failed = 0
 
-        # 感知哈希**只在真的可能用上时**才算：开关打开 **且** 该群存在带感知
-        # 指纹的黑名单条目。少了后半个条件，等于给每条带图消息白跑 3 次 DCT
-        # （实测 ~7ms/张，见 infra/perceptual.py）。
-        want_phash = policy.image_blacklist_enable and bool(getattr(policy, "image_phash_enable", False))
+        # 感知哈希只在图片黑名单启用、且该群存在“已启用 pHash 的表 + 指纹条目”时才计算。
+        # 表级 phash_enable 是唯一开关，避免全局设置与表设置互相打架。
+        want_phash = bool(policy.image_blacklist_enable)
         if want_phash and not await _blacklist_has_phash(context):
             want_phash = False
             phash_idle = True

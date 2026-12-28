@@ -16,7 +16,7 @@
 2. **领取必须原子**：``claim_one`` 用"条件 UPDATE + rowcount 校验"领取，
    配合同一把锁。同一条只能被一个 ticker 拿走 —— 这是"动作只执行一次"的第一道
    （也是唯一可靠的）保证。
-3. **清理必须记账**：``expire_ttl`` / ``drop_oldest_over_limit`` 都**返回删改条数**，
+3. **清理必须记账**：``expire_ttl`` 都**返回删改条数**，
    调用方负责写进可见诊断。静默丢消息是本项目点名的红线。
 
 线程模型
@@ -81,7 +81,7 @@ STATES: tuple[str, ...] = (
 #: 单列快照的字符上限（**不是**行为参数，是防一条超长消息撑爆磁盘）。
 #:
 #: 为什么是 512K：``advanced.raw_archive_mail_max_kb`` 的面板上限是 4096（4MB），
-#: 而那是"一封邮件"的预算；队列里可能堆 200 条（``judge_backfill_max_rows``），
+#: 而那是"一封邮件"的预算；队列里可能堆积大量待补判消息，
 #: 照抄 4MB 就是 800MB 的库。512K 远大于任何一条正常群消息（实测最长 15149 字），
 #: 超了截断并在 ``judge_reason`` 里留痕（截断必须有信号）。
 MAX_SNAPSHOT_CHARS = 512 * 1024
@@ -451,62 +451,6 @@ class BackfillMixin:
                 cutoff,
             )
         return expired
-
-    async def drop_oldest_backfill(self, max_rows: int) -> int:
-        """队列超过 ``max_rows`` 时从**最旧**的开始删，返回删除条数。
-
-        ⚠️ 两条边界：
-        * 只删 ``pending`` —— ``judging`` 是"正在动的手"，删了它等于放弃已发出的
-          请求的证据；``done``/``unknown`` 是台账，也不该被容量策略悄悄抹掉；
-        * 返回的是**真实删除条数**，调用方必须记进诊断（静默丢消息是红线）。
-
-        ★ 为什么这里可以**真删**而 TTL 只标 dropped：容量上限到了还留着垃圾行，
-        下一次入队照样会撞上限 —— 那不是"保留证据"，只是把问题滚下去。
-        """
-        if not self.ready:
-            return 0
-        cap = max(1, int(max_rows))
-        try:
-            return await asyncio.to_thread(self._drop_oldest_backfill, cap)
-        except Exception as exc:  # noqa: BLE001
-            _log.warning("[N-Guard] 补判队列裁剪失败：%s", type(exc).__name__)
-            return 0
-
-    def _drop_oldest_backfill(self, cap: int) -> int:
-        assert self._conn is not None
-        with self._lock:
-            pending = int(
-                self._conn.execute(
-                    "SELECT COUNT(*) FROM judge_backfill WHERE state = ?",
-                    (STATE_PENDING,),
-                ).fetchone()[0]
-            )
-            if pending <= cap:
-                return 0
-            excess = pending - cap
-            ids = [
-                int(row[0])
-                for row in self._conn.execute(
-                    "SELECT id FROM judge_backfill WHERE state = ?"
-                    " ORDER BY id ASC LIMIT ?",
-                    (STATE_PENDING, excess),
-                ).fetchall()
-            ]
-            if not ids:
-                return 0
-            placeholders = ",".join("?" for _ in ids)
-            cursor = self._conn.execute(
-                f"DELETE FROM judge_backfill WHERE id IN ({placeholders})", tuple(ids)
-            )
-            removed = int(cursor.rowcount or 0)
-            self._conn.commit()
-        if removed:
-            _log.warning(
-                "[N-Guard] 补判队列超过上限 %d 条，已丢弃最旧的 %d 条（不会补判）",
-                cap,
-                removed,
-            )
-        return removed
 
     async def recover_backfill_judging(self, *, reason: str = "") -> int:
         """**启动自检**：把遗留的 ``judging`` 行标成 ``unknown``，返回条数。
